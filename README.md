@@ -69,10 +69,11 @@ Running:
 
 ```sh
 target/release/skimmer --source rsp1 --freq 7020
-target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 40
+target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 80
 ```
 
-`--rsp-gain` is the gain in dB (0 = automatic); in the GUI choose “RSP1” as
+`--rsp-gain` is the total gain in dB, 1–102 (default 60; there is no automatic
+gain); in the GUI choose “RSP1” as
 the source and use the gain slider. The receiver is tuned 250 kHz above the
 band centre like the HackRF (`--lo-offset`).
 

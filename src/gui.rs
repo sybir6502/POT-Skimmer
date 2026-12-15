@@ -228,7 +228,7 @@ impl App {
             if self.args.source == SourceArg::Rsp1 {
                 ui.separator();
                 ui.label(t(M::Gain));
-                ui.add(egui::Slider::new(&mut self.args.rsp_gain, 0.0..=102.0).step_by(1.0));
+                ui.add(egui::Slider::new(&mut self.args.rsp_gain, 1.0..=102.0).step_by(1.0));
             }
             ui.separator();
             if self.engine.is_some() {

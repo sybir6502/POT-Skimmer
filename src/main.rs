@@ -88,8 +88,8 @@ pub struct RunArgs {
     /// HackRF: enable RF preamplifier (+14 dB)
     #[arg(long)]
     pub amp: bool,
-    /// RSP1: gain in dB (0 = automatic)
-    #[arg(long, default_value_t = 0.0)]
+    /// RSP1: gain in dB (1-102)
+    #[arg(long, default_value_t = 60.0)]
     pub rsp_gain: f32,
     /// HackRF: tuning offset from band centre [kHz] (avoids the DC spike)
     #[arg(long, default_value_t = 250.0)]

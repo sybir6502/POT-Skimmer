@@ -69,10 +69,11 @@ Uruchomienie:
 
 ```sh
 target/release/skimmer --source rsp1 --freq 7020
-target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 40
+target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 80
 ```
 
-`--rsp-gain` to wzmocnienie w dB (0 = automatyczne); w GUI wybierz źródło
+`--rsp-gain` to całkowite wzmocnienie w dB, 1–102 (domyślnie 60; brak
+automatycznej regulacji); w GUI wybierz źródło
 „RSP1” i ustaw wzmocnienie suwakiem. Odbiornik jest strojony 250 kHz powyżej
 środka pasma, tak jak HackRF (`--lo-offset`).
 

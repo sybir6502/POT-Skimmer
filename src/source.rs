@@ -70,7 +70,7 @@ impl SampleFormat {
 #[derive(Clone, Debug)]
 pub enum SourceKind {
     Hackrf { lna: u32, vga: u32, amp: bool },
-    /// SDRplay RSP1 and clones through `miri_sdr` (libmirisdr-4). Gain in dB, 0 = auto.
+    /// SDRplay RSP1 and clones through `miri_sdr` (libmirisdr-4). Total gain in dB, 0..=102.
     Rsp1 { gain: f32 },
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
@@ -140,7 +140,10 @@ pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
                     "-w",
                     "1536000",
                     "-g",
-                    &format!("{}", gain.max(0.0)),
+                    // miri_sdr multiplies -g by 10 ("tenths of a dB") and the library
+                    // clamps to 0..=102 dB; 0 would mean "auto", which libmirisdr does
+                    // not implement, so never pass it.
+                    &format!("{:.1}", gain.clamp(1.0, 102.0) / 10.0),
                     "-",
                 ])
                 .stdout(Stdio::piped())
