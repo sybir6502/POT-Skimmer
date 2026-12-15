@@ -14,6 +14,7 @@ const DETECT_DB: f32 = 8.0;
 const ACTIVATE_SCORE: f32 = 0.08;
 const IDLE_SCORE: f32 = 0.02;
 const IDLE_SECONDS: f32 = 30.0;
+/// Default half-width (bins) of the noise-floor window: about ±2 kHz.
 const NOISE_HALF_WIN: usize = 40;
 
 #[derive(Clone, Debug)]
@@ -69,6 +70,7 @@ pub struct Analyzer {
     sel: Vec<f32>,
     /// Noise correlation between frames d apart (same bin).
     rho: Vec<f32>,
+    noise_half_win: usize,
 }
 
 impl Analyzer {
@@ -130,7 +132,14 @@ impl Analyzer {
             spots_out: Vec::new(),
             sel: Vec::new(),
             rho,
+            noise_half_win: NOISE_HALF_WIN,
         }
+    }
+
+    /// Narrow the noise-floor window, for inputs whose noise is not flat
+    /// (transceiver audio follows the receiver's filter shape).
+    pub fn set_noise_half_win(&mut self, bins: usize) {
+        self.noise_half_win = bins.max(3);
     }
 
     /// Complex output of bin `i`, phase-compensated so that a tone at the bin
@@ -252,8 +261,8 @@ impl Analyzer {
         }
         let nb = self.nb;
         for i in 0..nb {
-            let a = i.saturating_sub(NOISE_HALF_WIN);
-            let b = (i + NOISE_HALF_WIN + 1).min(nb);
+            let a = i.saturating_sub(self.noise_half_win);
+            let b = (i + self.noise_half_win + 1).min(nb);
             self.sel.clear();
             self.sel.extend_from_slice(&self.avg[a..b]);
             let k = self.sel.len() * 3 / 10;

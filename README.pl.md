@@ -14,7 +14,9 @@ DX cluster.
 > [SDRplay RSP1](#sdrplay-rsp1-i-klony). Obsługiwane są też odbiorniki
 > **RTL-SDR** (testowane na zwykłym RTL2832U + R820T: odbiór UKF i cały tor
 > dekodowania działają, KF wymaga próbkowania bezpośredniego lub konwertera);
-> zob. [RTL-SDR](#rtl-sdr). Trwają prace nad obsługą kolejnych
+> zob. [RTL-SDR](#rtl-sdr). Można też użyć **radia (transceivera)** przez jego
+> audio USB, z odczytem częstotliwości i trybu przez CAT (testowane z Yaesu
+> FTX-1); zob. [Audio z radia](#audio-z-radia). Trwają prace nad obsługą kolejnych
 > urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
 > IQ na stdout, mogą działać przez `--source stdin` (zob.
 > [Inne źródła](#inne-źródła)), ale nie były testowane.
@@ -25,6 +27,7 @@ DX cluster.
 * dla HackRF: `sudo apt install hackrf` (program `hackrf_transfer` i reguły udev)
 * dla SDRplay RSP1 / klonów: `sudo apt install miri-sdr` (zob. niżej)
 * dla RTL-SDR: `sudo apt install rtl-sdr` (zob. niżej)
+* dla audio USB z radia: `arecord` (pakiet `alsa-utils`, zwykle zainstalowany)
 
 ## Budowanie
 
@@ -120,6 +123,48 @@ target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-g
 `--rtl-gain` to wzmocnienie w dB (0–50, domyślnie 40, 0 = automatyczne).
 Odbiornik daje próbki 8-bitowe, więc ma mniejszą dynamikę niż HackRF; jeśli
 silne sygnały tworzą fałszywe kanały, zmniejsz wzmocnienie.
+
+### Audio z radia
+
+Zamiast IQ skimmer może dekodować audio z radia podłączonego przez USB.
+Dekodowane jest tylko pasmo przepustowe odbiornika (ok. 2,4 kHz), ale
+wszystkie sygnały CW w nim są śledzone jednocześnie.
+
+```sh
+target/release/skimmer --source audio
+```
+
+Domyślnie używana jest pierwsza karta dźwiękowa USB (`--audio-device auto`),
+a port CAT jest wyszukiwany automatycznie (`--cat auto`: porty szeregowe USB
+Yaesu oraz CP210x/FTDI/CH340; prędkość jest próbowana najpierw z `--cat-baud`,
+potem 38400, 4800, 9600, 19200 i 115200). Sprawdzany jest tylko pierwszy
+interfejs podwójnego mostka (port „Enhanced” CAT w Yaesu), nigdy port, który
+może sterować PTT. Skimmer dwa razy na sekundę
+odczytuje z radia częstotliwość, tryb (USB/LSB/CW-U/CW-L/DATA) i wysokość tonu
+CW, i nadąża za przestrajaniem, więc spoty mają zawsze prawdziwą częstotliwość.
+CAT korzysta z poleceń Yaesu (`FA`, `MD0`, `KP`), takich samych w FTX-1,
+FTDX10, FTDX101, FT-991A i FT-710 (testowane z FTX-1).
+
+Bez CAT częstotliwość i tryb podaje się ręcznie:
+
+```sh
+target/release/skimmer --source audio --cat none --freq 7012.0 --audio-mode usb
+target/release/skimmer --source audio --cat none --freq 14030.0 --audio-mode cwu --cw-pitch 600
+```
+
+Ustawienia radia: najszerszy filtr odbiorczy (ok. 3 kHz, USB/LSB/DATA albo CW),
+AGC wyłączone lub szybkie, bez reduktora szumów i notcha, poziom audio USB bez
+przesterowania. Skimmer dopasowuje poziom szumu do kształtu filtra audio radia.
+
+Sprawdź też stronę komputera: niektóre kodeki audio USB wbudowane w radia
+(np. C-Media w FTX-1) mają automatyczną regulację wzmocnienia na wejściu
+nagrywania, która spłaszcza kluczowanie. Wyłącz ją i ustaw umiarkowany poziom
+(numer karty pokazuje `arecord -l`):
+
+```sh
+amixer -c 1 cset name='Auto Gain Control' off
+amixer -c 1 cset name='Mic Capture Volume' 18
+```
 
 ### Tryb terminalowy
 

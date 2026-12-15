@@ -18,12 +18,14 @@ pub enum SampleFormat {
     Cs16,
     /// 32-bit float little-endian I/Q
     Cf32,
+    /// signed 16-bit little-endian mono audio (real samples)
+    S16mono,
 }
 
 impl SampleFormat {
     pub fn bytes_per_sample(self) -> usize {
         match self {
-            SampleFormat::S8 | SampleFormat::U8 => 2,
+            SampleFormat::S8 | SampleFormat::U8 | SampleFormat::S16mono => 2,
             SampleFormat::Cs16 => 4,
             SampleFormat::Cf32 => 8,
         }
@@ -55,6 +57,11 @@ impl SampleFormat {
                     out.push(Complex32::new(i, q));
                 }
             }
+            SampleFormat::S16mono => {
+                for c in bytes[..n * 2].as_chunks::<2>().0 {
+                    out.push(Complex32::new(i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0, 0.0));
+                }
+            }
             SampleFormat::Cf32 => {
                 for c in bytes[..n * 8].as_chunks::<8>().0 {
                     let i = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
@@ -75,6 +82,9 @@ pub enum SourceKind {
     /// RTL2832U dongles through `rtl_sdr`. Gain in dB (0 = automatic), direct
     /// sampling mode 0/1/2, and the LO of an optional upconverter in Hz.
     RtlSdr { gain: f32, direct: u8, upconverter_hz: f64 },
+    /// Audio from a transceiver through `arecord` (48 kHz mono), with optional
+    /// CAT control for the dial frequency and mode.
+    Audio { device: String, cat: Option<String>, baud: u32, manual: crate::cat::RigState },
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
 }
@@ -87,7 +97,7 @@ pub struct OpenSource {
 impl SourceKind {
     /// Live hardware source (tuned by us, must never be blocked).
     pub fn is_hardware(&self) -> bool {
-        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. })
+        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. } | SourceKind::Audio { .. })
     }
 }
 
@@ -176,6 +186,18 @@ pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
                 .stderr(Stdio::piped())
                 .spawn()
                 .context(t(M::ErrRtlSpawn))?;
+            let stdout = child.stdout.take().unwrap();
+            Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
+        }
+        SourceKind::Audio { device, .. } => {
+            let dev = crate::cat::resolve_audio_device(device);
+            let mut child = Command::new("arecord")
+                .env("LC_ALL", "C") // English messages, recognised as errors by the engine
+                .args(["-q", "-D", &dev, "-f", "S16_LE", "-r", "48000", "-c", "1", "-t", "raw", "-"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context(t(M::ErrArecordSpawn))?;
             let stdout = child.stdout.take().unwrap();
             Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
         }

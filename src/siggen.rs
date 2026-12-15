@@ -172,6 +172,10 @@ pub fn generate(
                     bytes.extend_from_slice(&(re as f32).to_le_bytes());
                     bytes.extend_from_slice(&(im as f32).to_le_bytes());
                 }
+                // Real audio: the real part (tones above the centre appear as USB audio).
+                SampleFormat::S16mono => {
+                    bytes.extend_from_slice(&((re * 32767.0).clamp(-32767.0, 32767.0) as i16).to_le_bytes());
+                }
             }
         }
         for s in sts.iter_mut() {

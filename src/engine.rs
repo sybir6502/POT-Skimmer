@@ -33,6 +33,9 @@ pub struct EngineConfig {
 }
 
 pub const WATERFALL_COLS: usize = 1200;
+/// Noise window for transceiver audio: about ±400 Hz, so the slope of the
+/// receiver's audio response is not mistaken for signals.
+const AUDIO_NOISE_HALF_WIN: usize = 8;
 
 #[derive(Default)]
 pub struct Shared {
@@ -46,6 +49,8 @@ pub struct Shared {
     pub spots: VecDeque<Spot>,
     pub dsp_load: f32,
     pub input_msps: f32,
+    /// Transceiver state shown in the status line (audio source).
+    pub rig: String,
 }
 
 pub struct Engine {
@@ -60,6 +65,26 @@ impl Engine {
         shared: Arc<Mutex<Shared>>,
         spot_tx: Option<Sender<Spot>>,
     ) -> Result<Engine> {
+        let mut cfg = cfg;
+        // Audio from a transceiver: fixed rate and width, frequency from CAT.
+        let mut cat = None;
+        let mut rig_state = None;
+        if let SourceKind::Audio { cat: port, baud, manual, .. } = &cfg.source {
+            let mut st = *manual;
+            if let Some((p, rate)) = crate::cat::resolve_cat(port.as_deref().unwrap_or("none"), *baud)
+                && let Some(mut c) = crate::cat::Cat::open(&p, rate)
+            {
+                if let Some(s) = c.poll() {
+                    st = s;
+                }
+                eprintln!("CAT: {p} @ {rate} ({})", st.describe());
+                cat = Some(c);
+            }
+            cfg.rate = crate::cat::AUDIO_RATE;
+            cfg.span_hz = crate::cat::AUDIO_SPAN;
+            (cfg.input_center_hz, cfg.band_center_hz) = st.plan();
+            rig_state = Some(st);
+        }
         let decim = (cfg.rate / cfg.span_hz).round().max(1.0) as usize;
         let (tune_hz, input_center) = match cfg.source {
             SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. } => {
@@ -86,6 +111,9 @@ impl Engine {
 
         let mut ddc = Ddc::new(cfg.rate, shift, decim);
         let mut analyzer = Analyzer::new(ddc.out_rate, cfg.band_center_hz);
+        if cfg.format == SampleFormat::S16mono {
+            analyzer.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
+        }
         {
             let mut sh = shared.lock().unwrap();
             sh.status = tf(
@@ -100,6 +128,22 @@ impl Engine {
             sh.waterfall.clear();
             sh.channels.clear();
             sh.freq_range = analyzer.freq_range();
+            sh.rig = rig_state.map(|s| s.describe()).unwrap_or_default();
+        }
+
+        // CAT polling thread: publishes the latest transceiver state.
+        let rig_now: Arc<Mutex<Option<crate::cat::RigState>>> = Arc::new(Mutex::new(rig_state));
+        if let Some(mut c) = cat {
+            let stop = stop.clone();
+            let rig_now = rig_now.clone();
+            threads.push(std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Some(s) = c.poll() {
+                        *rig_now.lock().unwrap() = Some(s);
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            }));
         }
 
         let mut src = src;
@@ -109,6 +153,7 @@ impl Engine {
                 let tag = match cfg.source {
                     SourceKind::Rsp1 { .. } => "RSP1",
                     SourceKind::RtlSdr { .. } => "RTL-SDR",
+                    SourceKind::Audio { .. } => "Audio",
                     _ => "HackRF",
                 };
                 threads.push(std::thread::spawn(move || {
@@ -203,6 +248,9 @@ impl Engine {
         {
             let shared = shared.clone();
             let stop = stop.clone();
+            let rate = cfg.rate;
+            let span = cfg.span_hz;
+            let mut cur_rig = rig_state;
             threads.push(std::thread::spawn(move || {
                 let mut bb = Vec::new();
                 let mut last_view = Instant::now();
@@ -212,6 +260,30 @@ impl Engine {
                 while let Ok(chunk) = rx.recv() {
                     if stop.load(Ordering::Relaxed) {
                         break;
+                    }
+                    // The transceiver was retuned: restart the analysis on the new band.
+                    let latest = *rig_now.lock().unwrap();
+                    if let (Some(new), Some(old)) = (latest, cur_rig)
+                        && new != old
+                    {
+                        cur_rig = Some(new);
+                        let (ic, bc) = new.plan();
+                        let decim = (rate / span).round().max(1.0) as usize;
+                        ddc = Ddc::new(rate, bc - ic, decim);
+                        analyzer = Analyzer::new(ddc.out_rate, bc);
+                        analyzer.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
+                        let mut sh = shared.lock().unwrap();
+                        sh.rig = new.describe();
+                        sh.freq_range = analyzer.freq_range();
+                        sh.channels.clear();
+                        sh.waterfall.clear();
+                        sh.status = tf(
+                            M::StatusDecoding,
+                            &[
+                                &format!("{:.1}", analyzer.freq_range().0 / 1e3),
+                                &format!("{:.1}", analyzer.freq_range().1 / 1e3),
+                            ],
+                        );
                     }
                     let t = Instant::now();
                     bb.clear();

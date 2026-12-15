@@ -1,5 +1,6 @@
 mod analyzer;
 mod cluster;
+mod cat;
 mod i18n;
 mod decoder;
 mod dsp;
@@ -53,6 +54,7 @@ pub enum SourceArg {
     Hackrf,
     Rsp1,
     Rtlsdr,
+    Audio,
     File,
     Stdin,
 }
@@ -101,6 +103,21 @@ pub struct RunArgs {
     /// RTL-SDR: upconverter frequency [kHz], e.g. 125000 for Ham It Up (0 = none)
     #[arg(long, default_value_t = 0.0)]
     pub upconverter: f64,
+    /// Audio: capture device (ALSA name, e.g. plughw:CARD=Device,DEV=0; auto = first USB sound card)
+    #[arg(long, default_value = "auto")]
+    pub audio_device: String,
+    /// Audio: transceiver mode when CAT is not used
+    #[arg(long, value_enum, default_value_t = cat::Sideband::Usb)]
+    pub audio_mode: cat::Sideband,
+    /// Audio: CW pitch [Hz] when CAT is not used
+    #[arg(long, default_value_t = 600.0)]
+    pub cw_pitch: f64,
+    /// Audio: CAT serial port for the dial frequency and mode (auto, none or e.g. /dev/ttyUSB0)
+    #[arg(long, default_value = "auto")]
+    pub cat: String,
+    /// Audio: CAT baud rate
+    #[arg(long, default_value_t = 38400)]
+    pub cat_baud: u32,
     /// HackRF: tuning offset from band centre [kHz] (avoids the DC spike)
     #[arg(long, default_value_t = 250.0)]
     pub lo_offset: f64,
@@ -134,6 +151,16 @@ impl RunArgs {
                 direct: self.rtl_direct,
                 upconverter_hz: self.upconverter * 1e3,
             },
+            SourceArg::Audio => SourceKind::Audio {
+                device: self.audio_device.clone(),
+                cat: Some(self.cat.clone()),
+                baud: self.cat_baud,
+                manual: cat::RigState {
+                    dial_hz: self.freq * 1e3,
+                    mode: self.audio_mode,
+                    pitch_hz: self.cw_pitch,
+                },
+            },
             SourceArg::File => SourceKind::File {
                 path: self
                     .file
@@ -150,6 +177,7 @@ impl RunArgs {
                 SourceArg::Hackrf => SampleFormat::S8,
                 SourceArg::Rsp1 => SampleFormat::Cs16,
                 SourceArg::Rtlsdr => SampleFormat::U8,
+                SourceArg::Audio => SampleFormat::S16mono,
                 _ => self.format,
             },
             rate: self.rate,
@@ -243,6 +271,11 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "rtl_gain" => M::ArgRtlGain,
             "rtl_direct" => M::ArgRtlDirect,
             "upconverter" => M::ArgUpconverter,
+            "audio_device" => M::ArgAudioDevice,
+            "audio_mode" => M::ArgAudioMode,
+            "cw_pitch" => M::ArgCwPitch,
+            "cat" => M::ArgCat,
+            "cat_baud" => M::ArgCatBaud,
             "realtime" => M::ArgRealtime,
             "looping" => M::ArgLoop,
             "telnet_port" => M::ArgTelnetPort,
@@ -336,7 +369,7 @@ fn decode(r: RunArgs) -> Result<()> {
     });
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;
     eprintln!("{}", shared.lock().unwrap().status);
-    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr);
+    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr | SourceArg::Audio);
     if live {
         // Live: print a channel summary every 10 s until Ctrl-C.
         loop {
@@ -344,6 +377,9 @@ fn decode(r: RunArgs) -> Result<()> {
             let sh = shared.lock().unwrap();
             let load = format!("{:.0}", sh.dsp_load * 100.0);
             eprintln!("{}", tf(M::LiveSummary, &[&sh.channels.len(), &load]));
+            if !sh.rig.is_empty() {
+                eprintln!("TRX: {}", sh.rig);
+            }
             for c in &sh.channels {
                 let t: String = c.text.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
                 eprintln!("{:9.2} {:3.0}wpm {:3.0}dB  {}", c.freq_hz / 1e3, c.wpm, c.snr_db, t);

@@ -3,6 +3,7 @@
 use crate::cluster::{Cluster, ClusterSpot};
 use crate::engine::{Engine, Shared};
 use crate::i18n::{self, t, tf, Lang, M};
+use crate::cat;
 use crate::source;
 use crate::spots::Spot;
 use crate::{RunArgs, SourceArg};
@@ -118,6 +119,7 @@ impl App {
             SourceArg::Hackrf if !source::tool_available("hackrf_transfer") => Some(M::NoHackrf),
             SourceArg::Rsp1 if !source::tool_available("miri_sdr") => Some(M::NoMiriSdr),
             SourceArg::Rtlsdr if !source::tool_available("rtl_sdr") => Some(M::NoRtlSdr),
+            SourceArg::Audio if !source::tool_available("arecord") => Some(M::NoArecord),
             _ => None,
         };
         if let Some(m) = missing {
@@ -167,6 +169,10 @@ impl App {
                     || r.rtl_gain != self.args.rtl_gain
                     || r.rtl_direct != self.args.rtl_direct
                     || r.upconverter != self.args.upconverter
+                    || r.audio_device != self.args.audio_device
+                    || r.cat != self.args.cat
+                    || r.audio_mode != self.args.audio_mode
+                    || r.cw_pitch != self.args.cw_pitch
                     || r.source != self.args.source
                     || (self.args.source == SourceArg::File
                         && r.file.as_ref().map(|p| p.display().to_string()) != Some(self.file_text.clone()))
@@ -182,6 +188,7 @@ impl App {
                     SourceArg::Hackrf => "HackRF",
                     SourceArg::Rsp1 => "RSP1",
                     SourceArg::Rtlsdr => "RTL-SDR",
+                    SourceArg::Audio => t(M::SrcAudio),
                     SourceArg::File => t(M::SrcFile),
                     SourceArg::Stdin => "stdin",
                 })
@@ -189,6 +196,7 @@ impl App {
                     ui.selectable_value(&mut self.args.source, SourceArg::Hackrf, "HackRF");
                     ui.selectable_value(&mut self.args.source, SourceArg::Rsp1, "RSP1");
                     ui.selectable_value(&mut self.args.source, SourceArg::Rtlsdr, "RTL-SDR");
+                    ui.selectable_value(&mut self.args.source, SourceArg::Audio, t(M::SrcAudio));
                     ui.selectable_value(&mut self.args.source, SourceArg::File, t(M::SrcFile));
                 });
             if self.args.source == SourceArg::File {
@@ -199,6 +207,10 @@ impl App {
                     self.args.input_center = Some(ic);
                 }
             }
+            let audio = self.args.source == SourceArg::Audio;
+            // With CAT the transceiver sets the frequency; without it the
+            // centre field is the dial frequency. The width is fixed for audio.
+            if !audio || self.args.cat == "none" {
             ui.separator();
             ui.label(t(M::Band));
             let cur = BANDS
@@ -215,6 +227,8 @@ impl App {
             });
             ui.label(t(M::Center));
             ui.add(egui::DragValue::new(&mut self.args.freq).speed(1.0).max_decimals(1));
+            }
+            if !audio {
             ui.label(t(M::Width));
             egui::ComboBox::from_id_salt("span")
                 .selected_text(format!("{} kHz", self.args.span))
@@ -223,6 +237,7 @@ impl App {
                         ui.selectable_value(&mut self.args.span, *s, format!("{s} kHz"));
                     }
                 });
+            }
             if self.args.source == SourceArg::Hackrf {
                 ui.separator();
                 ui.label("LNA");
@@ -251,6 +266,22 @@ impl App {
                 ui.label(t(M::Upconverter));
                 ui.add(egui::DragValue::new(&mut self.args.upconverter).speed(100.0).range(0.0..=2_000_000.0));
             }
+            if self.args.source == SourceArg::Audio {
+                ui.separator();
+                ui.label(t(M::AudioDevice));
+                ui.add(egui::TextEdit::singleline(&mut self.args.audio_device).desired_width(170.0));
+                ui.label("CAT");
+                ui.add(egui::TextEdit::singleline(&mut self.args.cat).desired_width(110.0));
+                if self.args.cat == "none" {
+                    egui::ComboBox::from_id_salt("amode")
+                        .selected_text(format!("{:?}", self.args.audio_mode).to_uppercase())
+                        .show_ui(ui, |ui| {
+                            for m in [cat::Sideband::Usb, cat::Sideband::Lsb, cat::Sideband::Cwu, cat::Sideband::Cwl] {
+                                ui.selectable_value(&mut self.args.audio_mode, m, format!("{m:?}").to_uppercase());
+                            }
+                        });
+                }
+            }
             ui.separator();
             if self.engine.is_some() {
                 if self.settings_changed() && ui.button(t(M::Apply)).clicked() {
@@ -269,6 +300,10 @@ impl App {
                 ui.colored_label(Color32::from_rgb(255, 110, 90), e);
             } else {
                 ui.label(&sh.status);
+            }
+            if !sh.rig.is_empty() {
+                ui.separator();
+                ui.label(format!("TRX: {}", sh.rig));
             }
             ui.separator();
             ui.label(tf(
@@ -352,7 +387,17 @@ impl App {
         let y_of = |f: f64| rect.bottom() - ((f - f_lo) / (f_hi - f_lo)) as f32 * rect.height();
         // Frequency axis
         let span = f_hi - f_lo;
-        let step = if span > 150e3 { 10e3 } else if span > 60e3 { 5e3 } else if span > 30e3 { 2e3 } else { 1e3 };
+        let step = if span > 150e3 {
+            10e3
+        } else if span > 60e3 {
+            5e3
+        } else if span > 30e3 {
+            2e3
+        } else if span > 8e3 {
+            1e3
+        } else {
+            200.0
+        };
         let mut f = (f_lo / step).ceil() * step;
         while f <= f_hi {
             let y = y_of(f);
@@ -363,7 +408,7 @@ impl App {
             painter.text(
                 Pos2::new(full.left() + axis_w - 8.0, y),
                 Align2::RIGHT_CENTER,
-                format!("{:.0}", f / 1e3),
+                if step < 1e3 { format!("{:.1}", f / 1e3) } else { format!("{:.0}", f / 1e3) },
                 FontId::monospace(11.0),
                 Color32::LIGHT_GRAY,
             );
