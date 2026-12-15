@@ -1,0 +1,126 @@
+//! IQ sample sources: HackRF (via hackrf_transfer), file, stdin.
+
+use crate::i18n::{t, tf, M};
+use anyhow::{Context, Result};
+use clap::ValueEnum;
+use num_complex::Complex32;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SampleFormat {
+    /// signed 8-bit interleaved I/Q (HackRF)
+    S8,
+    /// unsigned 8-bit interleaved I/Q (RTL-SDR)
+    U8,
+    /// signed 16-bit little-endian I/Q
+    Cs16,
+    /// 32-bit float little-endian I/Q
+    Cf32,
+}
+
+impl SampleFormat {
+    pub fn bytes_per_sample(self) -> usize {
+        match self {
+            SampleFormat::S8 | SampleFormat::U8 => 2,
+            SampleFormat::Cs16 => 4,
+            SampleFormat::Cf32 => 8,
+        }
+    }
+
+    /// Convert whole samples from `bytes`; returns the number of bytes consumed.
+    pub fn convert(self, bytes: &[u8], out: &mut Vec<Complex32>) -> usize {
+        let bps = self.bytes_per_sample();
+        let n = bytes.len() / bps;
+        out.reserve(n);
+        match self {
+            SampleFormat::S8 => {
+                for c in bytes[..n * 2].as_chunks::<2>().0 {
+                    out.push(Complex32::new(c[0] as i8 as f32 / 128.0, c[1] as i8 as f32 / 128.0));
+                }
+            }
+            SampleFormat::U8 => {
+                for c in bytes[..n * 2].as_chunks::<2>().0 {
+                    out.push(Complex32::new(
+                        (c[0] as f32 - 127.5) / 127.5,
+                        (c[1] as f32 - 127.5) / 127.5,
+                    ));
+                }
+            }
+            SampleFormat::Cs16 => {
+                for c in bytes[..n * 4].as_chunks::<4>().0 {
+                    let i = i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0;
+                    let q = i16::from_le_bytes([c[2], c[3]]) as f32 / 32768.0;
+                    out.push(Complex32::new(i, q));
+                }
+            }
+            SampleFormat::Cf32 => {
+                for c in bytes[..n * 8].as_chunks::<8>().0 {
+                    let i = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    let q = f32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+                    out.push(Complex32::new(i, q));
+                }
+            }
+        }
+        n * bps
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum SourceKind {
+    Hackrf { lna: u32, vga: u32, amp: bool },
+    File { path: PathBuf, realtime: bool, looping: bool },
+    Stdin,
+}
+
+pub struct OpenSource {
+    pub reader: Box<dyn Read + Send>,
+    pub child: Option<Child>,
+}
+
+pub fn hackrf_available() -> bool {
+    Command::new("hackrf_transfer")
+        .arg("-h")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Open the source. `tune_hz` is used for hardware sources.
+pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
+    match kind {
+        SourceKind::Hackrf { lna, vga, amp } => {
+            let lna = (lna / 8) * 8;
+            let vga = (vga / 2) * 2;
+            let mut child = Command::new("hackrf_transfer")
+                .args([
+                    "-r",
+                    "-",
+                    "-f",
+                    &format!("{}", tune_hz.round() as u64),
+                    "-s",
+                    &format!("{}", rate.round() as u64),
+                    "-l",
+                    &lna.min(40).to_string(),
+                    "-g",
+                    &vga.min(62).to_string(),
+                    "-a",
+                    if *amp { "1" } else { "0" },
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context(t(M::ErrHackrfSpawn))?;
+            let stdout = child.stdout.take().unwrap();
+            Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
+        }
+        SourceKind::File { path, .. } => {
+            let f = std::fs::File::open(path)
+                .with_context(|| tf(M::ErrOpenFile, &[&path.display()]))?;
+            Ok(OpenSource { reader: Box::new(std::io::BufReader::with_capacity(1 << 20, f)), child: None })
+        }
+        SourceKind::Stdin => Ok(OpenSource { reader: Box::new(std::io::stdin()), child: None }),
+    }
+}

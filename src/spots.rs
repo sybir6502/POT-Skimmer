@@ -1,0 +1,223 @@
+//! Callsign extraction from decoded text and spot generation.
+
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+fn call_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^([A-Z]{1,2}|[0-9][A-Z]{1,2}|[A-Z][0-9])[0-9]{1,2}[A-Z]{1,4}$").unwrap()
+    })
+}
+
+/// Returns the normalized callsign if `tok` looks like an amateur callsign
+/// (optionally with /P, /M, /QRP, /digit or a prefix like SP/).
+pub fn as_callsign(tok: &str) -> Option<String> {
+    let tok = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+    if tok.len() < 3 || tok.len() > 12 {
+        return None;
+    }
+    let parts: Vec<&str> = tok.split('/').collect();
+    if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let base = parts.iter().max_by_key(|p| p.len())?;
+    if !call_re().is_match(base) {
+        return None;
+    }
+    Some(tok.to_string())
+}
+
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub freq_hz: f64,
+    pub call: String,
+    pub snr_db: f32,
+    pub wpm: f32,
+    pub cq: bool,
+    pub unix_time: u64,
+}
+
+impl Spot {
+    pub fn utc_hhmm(&self) -> String {
+        let s = self.unix_time;
+        format!("{:02}{:02}", (s / 3600) % 24, (s / 60) % 60)
+    }
+
+    /// DX-cluster style line.
+    pub fn cluster_line(&self, spotter: &str) -> String {
+        let comment = format!(
+            "CW {:>2} dB {:>2} WPM {}",
+            self.snr_db.round() as i32,
+            self.wpm.round() as i32,
+            if self.cq { "CQ" } else { "DE" }
+        );
+        format!(
+            "DX de {:<10}{:>8.1}  {:<13}{:<31}{}Z",
+            format!("{spotter}:"),
+            self.freq_hz / 1000.0,
+            self.call,
+            comment,
+            self.utc_hhmm()
+        )
+    }
+}
+
+/// Per-channel callsign tracker.
+#[derive(Default)]
+pub struct CallTracker {
+    words: Vec<String>,
+    partial: String,
+    seen: HashMap<String, (u32, bool)>, // count, seen in CQ/DE/TEST context
+    spotted: HashMap<String, u64>,      // call -> last spot frame
+}
+
+pub struct Candidate {
+    pub call: String,
+    pub cq: bool,
+}
+
+const CONTEXT_BEFORE: &[&str] = &["CQ", "DE", "TEST", "QRZ", "QRZ?"];
+const CONTEXT_AFTER: &[&str] = &["TEST", "CQ", "K", "UP"];
+
+impl CallTracker {
+    /// Feed newly decoded text; returns callsigns that qualify for a spot.
+    pub fn feed(&mut self, text: &str, frame: u64, respot_frames: u64) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for ch in text.chars() {
+            if ch == ' ' {
+                if !self.partial.is_empty() {
+                    let w = std::mem::take(&mut self.partial);
+                    self.word(w, frame, respot_frames, &mut out);
+                }
+            } else {
+                self.partial.push(ch);
+                if self.partial.len() > 20 {
+                    self.partial.clear();
+                }
+            }
+        }
+        out
+    }
+
+    fn word(&mut self, w: String, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
+        // Context for the previous word: "<CALL> TEST", "<CALL> K"
+        if CONTEXT_AFTER.contains(&w.as_str())
+            && let Some(prev) = self.words.last().and_then(|p| as_callsign(p))
+                && let Some(e) = self.seen.get_mut(&prev) {
+                    e.1 = true;
+                    let cq = w == "TEST" || w == "CQ";
+                    self.check(prev, cq, frame, respot, out);
+                }
+        if let Some(call) = as_callsign(&w) {
+            let ctx = self
+                .words
+                .last()
+                .map(|p| CONTEXT_BEFORE.contains(&p.as_str()))
+                .unwrap_or(false);
+            let cq = self
+                .words
+                .iter()
+                .rev()
+                .take(4)
+                .any(|p| p == "CQ" || p == "TEST");
+            let e = self.seen.entry(call.clone()).or_insert((0, false));
+            e.0 += 1;
+            e.1 |= ctx;
+            self.check(call, cq, frame, respot, out);
+        }
+        self.words.push(w);
+        if self.words.len() > 16 {
+            self.words.remove(0);
+        }
+    }
+
+    fn check(&mut self, call: String, cq: bool, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
+        let (count, ctx) = self.seen[&call];
+        let ok = (count >= 2 && ctx) || count >= 3;
+        if !ok {
+            return;
+        }
+        if let Some(&last) = self.spotted.get(&call)
+            && frame.saturating_sub(last) < respot {
+                return;
+            }
+        // A one-character variant of a more frequent call on this channel is
+        // almost certainly a decoding error (W1AV vs W1AW).
+        let better_variant = self
+            .seen
+            .iter()
+            .any(|(c, (n, _))| c != &call && *n >= count && near(c, &call));
+        if better_variant {
+            return;
+        }
+        self.spotted.insert(call.clone(), frame);
+        out.push(Candidate { call, cq });
+    }
+
+    /// Most recently confirmed callsign on this channel.
+    pub fn best_call(&self) -> Option<&str> {
+        self.spotted
+            .iter()
+            .max_by_key(|(_, f)| **f)
+            .map(|(c, _)| c.as_str())
+    }
+}
+
+/// True if two callsigns differ by exactly one substituted, inserted or deleted character.
+fn near(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (s, l) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut i = 0;
+    while i < s.len() && s[i] == l[i] {
+        i += 1;
+    }
+    if i == s.len() {
+        return s.len() != l.len(); // identical, or one trailing extra char
+    }
+    if s.len() == l.len() {
+        s[i + 1..] == l[i + 1..]
+    } else {
+        s[i..] == l[i + 1..]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callsigns() {
+        for c in ["SP5ABC", "W1AW", "9A1A", "4X6TT", "3DA0RU", "E73A", "2E0ABC", "SP/DL1XYZ", "OK1RR/P"] {
+            assert!(as_callsign(c).is_some(), "{c}");
+        }
+        for c in ["5NN", "73", "TU", "CQ", "TEST", "599", "ABC", "1234"] {
+            assert!(as_callsign(c).is_none(), "{c}");
+        }
+    }
+
+    #[test]
+    fn spot_on_cq() {
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ CQ DE SP5ABC SP5ABC K ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "SP5ABC");
+        assert!(c[0].cq);
+        assert!(t.feed("CQ SP5ABC ", 10, 1000).is_empty());
+        // A one-off misdecode of the same call is not spotted.
+        assert!(t.feed("CQ SP5ABG SP5ABG SP5ABC ", 20, 1000).is_empty());
+    }
+
+    #[test]
+    fn near_calls() {
+        assert!(near("W1AW", "W1AV"));
+        assert!(near("W1AW", "W1AWW"));
+        assert!(near("SP5ABC", "P5ABC"));
+        assert!(!near("W1AW", "W2AV"));
+        assert!(!near("W1AW", "W1AW"));
+    }
+}

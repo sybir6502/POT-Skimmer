@@ -1,0 +1,292 @@
+//! Processing pipeline: source thread -> DSP thread -> shared state.
+
+use crate::analyzer::{Analyzer, ChannelView};
+use crate::dsp::Ddc;
+use crate::i18n::{t, tf, M};
+use crate::source::{self, SampleFormat, SourceKind};
+use crate::spots::Spot;
+use anyhow::Result;
+use crossbeam_channel::{bounded, Sender};
+use num_complex::Complex32;
+use std::collections::VecDeque;
+use std::io::Read;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct EngineConfig {
+    pub source: SourceKind,
+    pub format: SampleFormat,
+    /// Input sample rate (Hz).
+    pub rate: f64,
+    /// Centre of the decoded band (Hz).
+    pub band_center_hz: f64,
+    /// Width of the decoded band (Hz, approximate).
+    pub span_hz: f64,
+    /// RF frequency of 0 Hz in a file/stdin recording.
+    pub input_center_hz: f64,
+    /// HackRF is tuned this far above the band centre to keep the DC spike out.
+    pub lo_offset_hz: f64,
+}
+
+pub const WATERFALL_COLS: usize = 1200;
+
+#[derive(Default)]
+pub struct Shared {
+    pub status: String,
+    pub running: bool,
+    pub finished: bool,
+    pub waterfall: VecDeque<Vec<u8>>,
+    pub wf_generation: u64,
+    pub freq_range: (f64, f64),
+    pub channels: Vec<ChannelView>,
+    pub spots: VecDeque<Spot>,
+    pub dsp_load: f32,
+    pub input_msps: f32,
+}
+
+pub struct Engine {
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn start(
+        cfg: EngineConfig,
+        shared: Arc<Mutex<Shared>>,
+        spot_tx: Option<Sender<Spot>>,
+    ) -> Result<Engine> {
+        let decim = (cfg.rate / cfg.span_hz).round().max(1.0) as usize;
+        let (tune_hz, input_center) = match cfg.source {
+            SourceKind::Hackrf { .. } => {
+                let t = cfg.band_center_hz + cfg.lo_offset_hz;
+                (t, t)
+            }
+            _ => (cfg.input_center_hz, cfg.input_center_hz),
+        };
+        let shift = cfg.band_center_hz - input_center;
+        if shift.abs() + cfg.span_hz / 2.0 > cfg.rate / 2.0 {
+            anyhow::bail!(tf(
+                M::ErrOutOfRange,
+                &[
+                    &format!("{:.1}", cfg.band_center_hz / 1e3),
+                    &format!("{:.1}", input_center / 1e3),
+                    &format!("{:.0}", cfg.rate / 2e3),
+                ]
+            ));
+        }
+        let src = source::open(&cfg.source, cfg.rate, tune_hz)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(None));
+        let mut threads = Vec::new();
+
+        let mut ddc = Ddc::new(cfg.rate, shift, decim);
+        let mut analyzer = Analyzer::new(ddc.out_rate, cfg.band_center_hz);
+        {
+            let mut sh = shared.lock().unwrap();
+            sh.status = tf(
+                M::StatusDecoding,
+                &[
+                    &format!("{:.1}", analyzer.freq_range().0 / 1e3),
+                    &format!("{:.1}", analyzer.freq_range().1 / 1e3),
+                ],
+            );
+            sh.running = true;
+            sh.finished = false;
+            sh.waterfall.clear();
+            sh.channels.clear();
+            sh.freq_range = analyzer.freq_range();
+        }
+
+        let mut src = src;
+        if let Some(mut c) = src.child.take() {
+            if let Some(mut err) = c.stderr.take() {
+                let shared2 = shared.clone();
+                threads.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let mut line = String::new();
+                    while let Ok(n) = err.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        line.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        while let Some(p) = line.find('\n') {
+                            let l: String = line.drain(..=p).collect();
+                            let l = l.trim();
+                            if !l.is_empty() && !l.contains("MiB / ") {
+                                eprintln!("hackrf: {l}");
+                                if l.to_lowercase().contains("error") || l.contains("failed") {
+                                    shared2.lock().unwrap().status = format!("HackRF: {l}");
+                                }
+                            }
+                        }
+                    }
+                }));
+            }
+            *child.lock().unwrap() = Some(c);
+        }
+
+        let (tx, rx) = bounded::<Vec<Complex32>>(64);
+        // Source thread
+        {
+            let stop = stop.clone();
+            let kind = cfg.source.clone();
+            let fmt = cfg.format;
+            let rate = cfg.rate;
+            let shared = shared.clone();
+            let mut reader = src.reader;
+            threads.push(std::thread::spawn(move || {
+                let realtime = matches!(kind, SourceKind::File { realtime: true, .. });
+                let looping = matches!(kind, SourceKind::File { looping: true, .. });
+                let mut bytes = vec![0u8; 1 << 18];
+                let mut have = 0usize;
+                let t0 = Instant::now();
+                let mut sent: u64 = 0;
+                let mut dropped = 0u64;
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let n = match reader.read(&mut bytes[have..]) {
+                        Ok(0) | Err(_) => {
+                            if looping
+                                && let SourceKind::File { path, .. } = &kind
+                                    && let Ok(f) = std::fs::File::open(path) {
+                                        reader = Box::new(std::io::BufReader::with_capacity(1 << 20, f));
+                                        continue;
+                                    }
+                            break;
+                        }
+                        Ok(n) => n,
+                    };
+                    have += n;
+                    let mut out = Vec::new();
+                    let used = fmt.convert(&bytes[..have], &mut out);
+                    bytes.copy_within(used..have, 0);
+                    have -= used;
+                    sent += out.len() as u64;
+                    if realtime {
+                        let due = Duration::from_secs_f64(sent as f64 / rate);
+                        let el = t0.elapsed();
+                        if due > el {
+                            std::thread::sleep(due - el);
+                        }
+                    }
+                    let live = matches!(kind, SourceKind::Hackrf { .. });
+                    if live {
+                        // Never block the hardware reader: drop if DSP is behind.
+                        if tx.try_send(out).is_err() {
+                            dropped += 1;
+                            if dropped % 16 == 1 {
+                                shared.lock().unwrap().status =
+                                    t(M::StatusOverrun).into();
+                            }
+                        }
+                    } else if tx.send(out).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        // DSP thread
+        {
+            let shared = shared.clone();
+            let stop = stop.clone();
+            threads.push(std::thread::spawn(move || {
+                let mut bb = Vec::new();
+                let mut last_view = Instant::now();
+                let mut busy = Duration::ZERO;
+                let mut samples = 0u64;
+                let mut win_start = Instant::now();
+                while let Ok(chunk) = rx.recv() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let t = Instant::now();
+                    bb.clear();
+                    ddc.process(&chunk, &mut bb);
+                    analyzer.process(&bb);
+                    busy += t.elapsed();
+                    samples += chunk.len() as u64;
+
+                    let wf = std::mem::take(&mut analyzer.wf_out);
+                    let spots = std::mem::take(&mut analyzer.spots_out);
+                    let views = if last_view.elapsed() > Duration::from_millis(150) {
+                        last_view = Instant::now();
+                        Some(analyzer.views())
+                    } else {
+                        None
+                    };
+                    let mut sh = shared.lock().unwrap();
+                    for col in wf {
+                        sh.waterfall.push_back(col);
+                        sh.wf_generation += 1;
+                        if sh.waterfall.len() > WATERFALL_COLS {
+                            sh.waterfall.pop_front();
+                        }
+                    }
+                    for s in spots {
+                        if let Some(tx) = &spot_tx {
+                            let _ = tx.send(s.clone());
+                        }
+                        sh.spots.push_front(s);
+                        if sh.spots.len() > 1000 {
+                            sh.spots.pop_back();
+                        }
+                    }
+                    if let Some(v) = views {
+                        sh.channels = v;
+                    }
+                    let el = win_start.elapsed().as_secs_f32();
+                    if el > 1.0 {
+                        sh.dsp_load = busy.as_secs_f32() / el;
+                        sh.input_msps = samples as f32 / el / 1e6;
+                        busy = Duration::ZERO;
+                        samples = 0;
+                        win_start = Instant::now();
+                    }
+                }
+                analyzer.finish();
+                let spots = std::mem::take(&mut analyzer.spots_out);
+                let mut sh = shared.lock().unwrap();
+                for s in spots {
+                    if let Some(tx) = &spot_tx {
+                        let _ = tx.send(s.clone());
+                    }
+                    sh.spots.push_front(s);
+                }
+                sh.channels = analyzer.views();
+                sh.running = false;
+                sh.finished = true;
+                if !stop.load(Ordering::Relaxed) {
+                    sh.status = t(M::StatusEnd).into();
+                }
+            }));
+        }
+
+        Ok(Engine { stop, child, threads })
+    }
+
+    pub fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        for t in self.threads {
+            let _ = t.join();
+        }
+    }
+
+    /// Wait until the input ends (file/stdin).
+    pub fn wait(self) {
+        for t in self.threads {
+            let _ = t.join();
+        }
+    }
+}
