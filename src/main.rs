@@ -1,4 +1,5 @@
 mod analyzer;
+mod cluster;
 mod i18n;
 mod decoder;
 mod dsp;
@@ -8,7 +9,6 @@ mod gui;
 mod morse;
 mod source;
 mod spots;
-mod telnet;
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -282,18 +282,27 @@ fn decode(r: RunArgs) -> Result<()> {
     let cfg = r.engine_config()?;
     let shared = Arc::new(Mutex::new(Shared::default()));
     let (stx, srx) = crossbeam_channel::unbounded::<spots::Spot>();
-    let (ttx, trx) = crossbeam_channel::unbounded::<spots::Spot>();
-    if r.telnet_port != 0 {
-        match telnet::start(r.telnet_port, r.mycall.clone(), trx) {
-            Ok(()) => eprintln!("{}", tf(M::TelnetListening, &[&r.telnet_port])),
-            Err(e) => eprintln!("{}", tf(M::TelnetOpenErr, &[&r.telnet_port, &e])),
+    let cluster = if r.telnet_port != 0 {
+        match cluster::Cluster::start(r.telnet_port, &r.mycall) {
+            Ok(c) => {
+                eprintln!("{}", tf(M::TelnetListening, &[&r.telnet_port, &c.node_call()]));
+                Some(c)
+            }
+            Err(e) => {
+                eprintln!("{}", tf(M::TelnetOpenErr, &[&r.telnet_port, &e]));
+                None
+            }
         }
-    }
-    let mycall = r.mycall.clone();
+    } else {
+        None
+    };
+    let mycall = format!("{}-#", r.mycall.to_uppercase());
     let printer = std::thread::spawn(move || {
         for s in srx {
             println!("{}", s.cluster_line(&mycall));
-            let _ = ttx.send(s);
+            if let Some(c) = &cluster {
+                c.add_skimmer_spot(&s);
+            }
         }
     });
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;

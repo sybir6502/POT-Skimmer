@@ -4,8 +4,8 @@
 
 Decodes every telegraphy (CW) signal in a chosen slice of a band
 (25–200 kHz) at the same time. It shows a waterfall with callsigns and a list
-of channels with the received text. Detected stations are published as spots,
-also over telnet in DX-cluster format.
+of channels with the received text. Detected stations are published as spots
+through a built-in DX cluster node.
 
 > **Supported hardware:** at the moment only the **HackRF One** is supported.
 > Support for more SDR devices is in progress. Until then, other receivers that
@@ -37,14 +37,48 @@ spike falls outside the decoded range. HF reception needs an antenna connected
 directly to the HackRF (it covers from 1 MHz). A band-pass filter or a
 preamplifier helps. LNA/VGA gains are set with the sliders in the window.
 
-Terminal mode (no window): spots on stdout, telnet server on port 7300:
+Terminal mode (no window): spots on stdout, DX cluster node on port 7300:
 
 ```sh
 target/release/skimmer decode --freq 7020 --mycall SP5XYZ
 ```
 
-Logging programs (N1MM, Log4OM, CQRLOG…) can connect to `localhost:7300`
-as they would to a DX cluster.
+## Built-in DX cluster
+
+The program runs a DX cluster node (telnet, port 7300 by default; change it
+with `--telnet-port`, `0` disables it). `--mycall` sets the node name. Skimmer
+spots are published as `MYCALL-#` (the Reverse Beacon Network convention).
+
+Logging programs (N1MM, Log4OM, CQRLOG…) and people with a plain telnet
+client can connect as to any other cluster:
+
+```sh
+telnet localhost 7300
+```
+
+The commands follow DXSpider and can be abbreviated (`SH/D`, `ACC/SPOTS`):
+
+| Command | Meaning |
+|---|---|
+| `DX <freq> <call> [comment]` | post a spot (kHz, or MHz below 1000) |
+| `SH/DX [n] [ON <band>] [call]` | last *n* spots, optionally per band or call (`G*`, `*ABC`) |
+| `SH/USERS`, `SH/TIME`, `SH/FILTER` | users, UTC time, your filters |
+| `ACCEPT/SPOTS ON 40m,20m` | receive spots from these bands only |
+| `REJECT/SPOTS ON 7000/7040` | do not receive spots from a band or range (kHz) |
+| `CLEAR/SPOTS` | remove band filters |
+| `SET/NOSKIMMER`, `SET/NODX`, `SET/NOANNOUNCE` | turn off skimmer spots, all spots, announcements (`SET/…` turns them back on) |
+| `ANNOUNCE <text>`, `TALK <call> <text>` | message to everyone or to one user |
+| `HELP`, `BYE` | command list, disconnect |
+
+Duplicates (same call, spotter and frequency ±1 kHz within 10 minutes) are
+ignored. In the GUI the spot table shows every cluster spot (user spots in
+orange), user spots within the decoded band appear on the waterfall, and the
+button under a selected channel sends its callsign to the cluster.
+
+The node listens on all network interfaces, so other stations on your network
+(or, with port forwarding, on the Internet) can use it. Spots are kept in
+memory only (the last 5000). Linking with other cluster nodes is not
+supported yet.
 
 ### Other sources
 

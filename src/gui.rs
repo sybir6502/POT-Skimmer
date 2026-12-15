@@ -1,5 +1,6 @@
 //! egui front-end: waterfall with callsign labels, channel list and spot table.
 
+use crate::cluster::{Cluster, ClusterSpot};
 use crate::engine::{Engine, Shared};
 use crate::i18n::{self, t, tf, Lang, M};
 use crate::source;
@@ -29,13 +30,26 @@ const MAX_TEX_ROWS: usize = 1024;
 
 pub fn run(args: RunArgs) -> anyhow::Result<()> {
     let (spot_tx, spot_rx) = crossbeam_channel::unbounded::<Spot>();
-    let mut telnet_status = String::new();
-    if args.telnet_port != 0 {
-        match crate::telnet::start(args.telnet_port, args.mycall.clone(), spot_rx) {
-            Ok(()) => telnet_status = format!("telnet :{}", args.telnet_port),
-            Err(e) => telnet_status = tf(M::TelnetErrShort, &[&e]),
+    let mut cluster_err = None;
+    let cluster = if args.telnet_port != 0 {
+        match Cluster::start(args.telnet_port, &args.mycall) {
+            Ok(c) => {
+                let c2 = c.clone();
+                std::thread::spawn(move || {
+                    for s in spot_rx {
+                        c2.add_skimmer_spot(&s);
+                    }
+                });
+                Some(c)
+            }
+            Err(e) => {
+                cluster_err = Some(tf(M::TelnetErrShort, &[&e]));
+                None
+            }
         }
-    }
+    } else {
+        None
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 850.0])
@@ -45,7 +59,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<()> {
     eframe::run_native(
         "skimmer",
         options,
-        Box::new(move |_cc| Ok(Box::new(App::new(args, spot_tx, telnet_status)))),
+        Box::new(move |_cc| Ok(Box::new(App::new(args, spot_tx, cluster, cluster_err)))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
@@ -56,7 +70,8 @@ struct App {
     shared: Arc<Mutex<Shared>>,
     engine: Option<Engine>,
     spot_tx: Sender<Spot>,
-    telnet_status: String,
+    cluster: Option<Cluster>,
+    cluster_err: Option<String>,
     tex: Option<TextureHandle>,
     wf_seen: u64,
     last_tex: Instant,
@@ -70,7 +85,7 @@ struct App {
 }
 
 impl App {
-    fn new(args: RunArgs, spot_tx: Sender<Spot>, telnet_status: String) -> Self {
+    fn new(args: RunArgs, spot_tx: Sender<Spot>, cluster: Option<Cluster>, cluster_err: Option<String>) -> Self {
         let file_text = args.file.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
         let mut app = Self {
             args,
@@ -78,7 +93,8 @@ impl App {
             shared: Arc::new(Mutex::new(Shared::default())),
             engine: None,
             spot_tx,
-            telnet_status,
+            cluster,
+            cluster_err,
             tex: None,
             wf_seen: 0,
             last_tex: Instant::now(),
@@ -231,7 +247,7 @@ impl App {
                     &sh.channels.len(),
                     &format!("{:.0}", sh.dsp_load * 100.0),
                     &format!("{:.2}", sh.input_msps),
-                    &self.telnet_status,
+                    &self.cluster_status(),
                 ],
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -355,6 +371,34 @@ impl App {
             );
             painter.galley(pos, galley, Color32::WHITE);
         }
+        // Spots posted by cluster users (last 15 min): orange, at the left edge.
+        if let Some(cl) = &self.cluster {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut shown: Vec<String> = Vec::new();
+            for s in cl.recent_spots(200) {
+                let f = s.freq_khz * 1e3;
+                if s.skimmer || now.saturating_sub(s.unix_time) > 900 || f < f_lo || f > f_hi || shown.contains(&s.call) {
+                    continue;
+                }
+                shown.push(s.call.clone());
+                let y = y_of(f);
+                let galley = painter.layout_no_wrap(
+                    format!("{} ({})", s.call, s.spotter),
+                    FontId::monospace(11.0),
+                    Color32::from_rgb(255, 170, 60),
+                );
+                let pos = Pos2::new(rect.left() + 6.0, y - galley.size().y / 2.0);
+                painter.rect_filled(
+                    Rect::from_min_size(pos - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)),
+                    3.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 170),
+                );
+                painter.galley(pos, galley, Color32::WHITE);
+            }
+        }
         // Hover readout and click selection
         if let Some(p) = resp.hover_pos()
             && rect.contains(p) {
@@ -389,7 +433,7 @@ impl App {
         let sel_text = self
             .selected
             .and_then(|id| sh.channels.iter().find(|c| c.id == id))
-            .map(|c| (c.freq_hz, c.text.clone()));
+            .map(|c| (c.freq_hz, c.text.clone(), c.call.clone(), c.wpm));
         let list_h = ui.available_height() - if sel_text.is_some() { 120.0 } else { 0.0 };
         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             for c in sh.channels.iter().rev() {
@@ -419,9 +463,26 @@ impl App {
                 }
             }
         });
-        if let Some((f, text)) = sel_text {
+        if let Some((f, text, call, wpm)) = sel_text {
             ui.separator();
-            ui.label(RichText::new(format!("{:.2} kHz", f / 1e3)).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{:.2} kHz", f / 1e3)).strong());
+                if let (Some(cl), Some(call)) = (&self.cluster, call)
+                    && ui.button(tf(M::SendSpot, &[&call])).clicked() {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        cl.add_spot(ClusterSpot {
+                            freq_khz: (f / 100.0).round() / 10.0,
+                            call,
+                            spotter: cl.node_call().to_string(),
+                            comment: format!("CW {:.0} WPM", wpm),
+                            unix_time: now,
+                            skimmer: false,
+                        });
+                    }
+            });
             egui::ScrollArea::vertical()
                 .id_salt("seltext")
                 .stick_to_bottom(true)
@@ -432,20 +493,49 @@ impl App {
         }
     }
 
+    fn cluster_status(&self) -> String {
+        match (&self.cluster, &self.cluster_err) {
+            (Some(c), _) => tf(M::ClusterStatus, &[&self.args.telnet_port, &c.user_count()]),
+            (None, Some(e)) => e.clone(),
+            _ => String::new(),
+        }
+    }
+
     fn spot_table(&mut self, ui: &mut egui::Ui) {
+        // With the cluster running, show its spot list (skimmer + users);
+        // otherwise the skimmer's own spots.
+        let rows: Vec<ClusterSpot> = match &self.cluster {
+            Some(c) => c.recent_spots(300),
+            None => {
+                let sh = self.shared.lock().unwrap();
+                sh.spots
+                    .iter()
+                    .take(300)
+                    .map(|s| ClusterSpot {
+                        freq_khz: s.freq_hz / 1e3,
+                        call: s.call.clone(),
+                        spotter: format!("{}-#", self.args.mycall),
+                        comment: format!("CW {:.0} dB {:.0} WPM {}", s.snr_db, s.wpm, if s.cq { "CQ" } else { "" }),
+                        unix_time: s.unix_time,
+                        skimmer: true,
+                    })
+                    .collect()
+            }
+        };
+        ui.heading(tf(M::Spots, &[&rows.len()]));
         let sh = self.shared.lock().unwrap();
-        ui.heading(tf(M::Spots, &[&sh.spots.len()]));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("spots").striped(true).spacing([18.0, 2.0]).show(ui, |ui| {
-                for h in ["UTC", "kHz", t(M::Call), "SNR", "WPM", ""] {
+                for h in ["UTC", "kHz", t(M::Call), t(M::Spotter), t(M::Comment)] {
                     ui.label(RichText::new(h).strong());
                 }
                 ui.end_row();
-                for s in sh.spots.iter().take(300) {
-                    ui.monospace(s.utc_hhmm());
-                    ui.monospace(format!("{:.1}", s.freq_hz / 1e3));
+                for s in &rows {
+                    ui.monospace(s.hhmm());
+                    ui.monospace(format!("{:.1}", s.freq_khz));
+                    let color = if s.skimmer { Color32::LIGHT_BLUE } else { Color32::from_rgb(255, 170, 60) };
                     let r = ui.add(
-                        egui::Label::new(RichText::new(&s.call).monospace().strong().color(Color32::LIGHT_BLUE))
+                        egui::Label::new(RichText::new(&s.call).monospace().strong().color(color))
                             .sense(Sense::click()),
                     );
                     if r.clicked() {
@@ -455,9 +545,8 @@ impl App {
                             .find(|c| c.call.as_deref() == Some(s.call.as_str()))
                             .map(|c| c.id);
                     }
-                    ui.monospace(format!("{:.0} dB", s.snr_db));
-                    ui.monospace(format!("{:.0}", s.wpm));
-                    ui.monospace(if s.cq { "CQ" } else { "" });
+                    ui.monospace(&s.spotter);
+                    ui.monospace(&s.comment);
                     ui.end_row();
                 }
             });

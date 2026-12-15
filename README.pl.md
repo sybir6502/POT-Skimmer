@@ -4,8 +4,8 @@
 
 Dekoduje jednocześnie wszystkie sygnały telegraficzne w wybranym wycinku pasma
 (25–200 kHz). Wyświetla waterfall ze znakami wywoławczymi oraz listę kanałów
-z odbieranym tekstem. Wykryte stacje publikuje jako spoty, także przez telnet
-w formacie DX cluster.
+z odbieranym tekstem. Wykryte stacje publikuje jako spoty we wbudowanym węźle
+DX cluster.
 
 > **Obsługiwany sprzęt:** na razie działa tylko z **HackRF One**. Trwają prace
 > nad obsługą kolejnych urządzeń SDR. Do tego czasu inne odbiorniki, które
@@ -37,14 +37,48 @@ nie wypadał w dekodowanym zakresie. Odbiór HF wymaga anteny podłączonej
 bezpośrednio do HackRF (zakres od 1 MHz). Pomaga filtr pasmowy lub
 przedwzmacniacz. Wzmocnienia LNA/VGA ustawia się suwakami w oknie.
 
-Tryb terminalowy (bez okna): spoty na stdout, serwer telnet na porcie 7300:
+Tryb terminalowy (bez okna): spoty na stdout, węzeł DX cluster na porcie 7300:
 
 ```sh
 target/release/skimmer decode --freq 7020 --mycall SP5XYZ
 ```
 
-Programy logujące (N1MM, Log4OM, CQRLOG…) mogą łączyć się z `localhost:7300`
-jak z DX clustrem.
+## Wbudowany DX cluster
+
+Program uruchamia węzeł DX cluster (telnet, domyślnie port 7300; zmiana przez
+`--telnet-port`, `0` wyłącza). `--mycall` ustawia nazwę węzła. Spoty skimmera
+są publikowane jako `MYCALL-#` (konwencja Reverse Beacon Network).
+
+Programy logujące (N1MM, Log4OM, CQRLOG…) i zwykły klient telnet łączą się
+jak z każdym innym clustrem:
+
+```sh
+telnet localhost 7300
+```
+
+Komendy są wzorowane na DXSpider i można je skracać (`SH/D`, `ACC/SPOTS`):
+
+| Komenda | Znaczenie |
+|---|---|
+| `DX <częst> <znak> [komentarz]` | dodaje spot (kHz, poniżej 1000 — MHz) |
+| `SH/DX [n] [ON <pasmo>] [znak]` | ostatnie *n* spotów, opcjonalnie z pasma lub dla znaku (`G*`, `*ABC`) |
+| `SH/USERS`, `SH/TIME`, `SH/FILTER` | użytkownicy, czas UTC, Twoje filtry |
+| `ACCEPT/SPOTS ON 40m,20m` | spoty tylko z tych pasm |
+| `REJECT/SPOTS ON 7000/7040` | bez spotów z pasma lub zakresu (kHz) |
+| `CLEAR/SPOTS` | usuwa filtry pasm |
+| `SET/NOSKIMMER`, `SET/NODX`, `SET/NOANNOUNCE` | wyłącza spoty skimmera, wszystkie spoty, ogłoszenia (`SET/…` włącza z powrotem) |
+| `ANNOUNCE <tekst>`, `TALK <znak> <tekst>` | wiadomość do wszystkich lub do jednej osoby |
+| `HELP`, `BYE` | lista komend, rozłączenie |
+
+Duplikaty (ten sam znak, spotter i częstotliwość ±1 kHz w ciągu 10 minut) są
+ignorowane. W GUI tabela pokazuje wszystkie spoty clustra (spoty użytkowników
+na pomarańczowo), spoty użytkowników z dekodowanego pasma widać na
+waterfallu, a przycisk pod zaznaczonym kanałem wysyła jego znak do clustra.
+
+Węzeł nasłuchuje na wszystkich interfejsach sieciowych, więc mogą z niego
+korzystać inne stacje w Twojej sieci (a po przekierowaniu portu także
+z Internetu). Spoty są trzymane tylko w pamięci (ostatnie 5000). Łączenie
+z innymi węzłami clustra nie jest jeszcze obsługiwane.
 
 ### Inne źródła
 
