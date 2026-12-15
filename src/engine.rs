@@ -62,7 +62,7 @@ impl Engine {
     ) -> Result<Engine> {
         let decim = (cfg.rate / cfg.span_hz).round().max(1.0) as usize;
         let (tune_hz, input_center) = match cfg.source {
-            SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } => {
+            SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. } => {
                 let t = cfg.band_center_hz + cfg.lo_offset_hz;
                 (t, t)
             }
@@ -108,6 +108,7 @@ impl Engine {
                 let shared2 = shared.clone();
                 let tag = match cfg.source {
                     SourceKind::Rsp1 { .. } => "RSP1",
+                    SourceKind::RtlSdr { .. } => "RTL-SDR",
                     _ => "HackRF",
                 };
                 threads.push(std::thread::spawn(move || {

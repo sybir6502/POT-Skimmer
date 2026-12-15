@@ -72,6 +72,9 @@ pub enum SourceKind {
     Hackrf { lna: u32, vga: u32, amp: bool },
     /// SDRplay RSP1 and clones through `miri_sdr` (libmirisdr-4). Total gain in dB, 0..=102.
     Rsp1 { gain: f32 },
+    /// RTL2832U dongles through `rtl_sdr`. Gain in dB (0 = automatic), direct
+    /// sampling mode 0/1/2, and the LO of an optional upconverter in Hz.
+    RtlSdr { gain: f32, direct: u8, upconverter_hz: f64 },
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
 }
@@ -84,7 +87,7 @@ pub struct OpenSource {
 impl SourceKind {
     /// Live hardware source (tuned by us, must never be blocked).
     pub fn is_hardware(&self) -> bool {
-        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. })
+        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. })
     }
 }
 
@@ -150,6 +153,29 @@ pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
                 .stderr(Stdio::piped())
                 .spawn()
                 .context(t(M::ErrMiriSpawn))?;
+            let stdout = child.stdout.take().unwrap();
+            Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
+        }
+        SourceKind::RtlSdr { gain, direct, upconverter_hz } => {
+            let mut args = vec![
+                "-f".to_string(),
+                format!("{}", (tune_hz + upconverter_hz).round() as u64),
+                "-s".to_string(),
+                format!("{}", rate.round() as u64),
+                "-g".to_string(),
+                format!("{:.1}", gain.max(0.0)),
+            ];
+            if *direct > 0 {
+                // rtl_sdr takes the input as an attached optional argument ("-D2").
+                args.push(format!("-D{direct}"));
+            }
+            args.push("-".to_string());
+            let mut child = Command::new("rtl_sdr")
+                .args(&args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context(t(M::ErrRtlSpawn))?;
             let stdout = child.stdout.take().unwrap();
             Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
         }

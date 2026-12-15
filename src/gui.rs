@@ -117,6 +117,7 @@ impl App {
         let missing = match self.args.source {
             SourceArg::Hackrf if !source::tool_available("hackrf_transfer") => Some(M::NoHackrf),
             SourceArg::Rsp1 if !source::tool_available("miri_sdr") => Some(M::NoMiriSdr),
+            SourceArg::Rtlsdr if !source::tool_available("rtl_sdr") => Some(M::NoRtlSdr),
             _ => None,
         };
         if let Some(m) = missing {
@@ -163,6 +164,9 @@ impl App {
                     || r.vga != self.args.vga
                     || r.amp != self.args.amp
                     || r.rsp_gain != self.args.rsp_gain
+                    || r.rtl_gain != self.args.rtl_gain
+                    || r.rtl_direct != self.args.rtl_direct
+                    || r.upconverter != self.args.upconverter
                     || r.source != self.args.source
                     || (self.args.source == SourceArg::File
                         && r.file.as_ref().map(|p| p.display().to_string()) != Some(self.file_text.clone()))
@@ -177,12 +181,14 @@ impl App {
                 .selected_text(match self.args.source {
                     SourceArg::Hackrf => "HackRF",
                     SourceArg::Rsp1 => "RSP1",
+                    SourceArg::Rtlsdr => "RTL-SDR",
                     SourceArg::File => t(M::SrcFile),
                     SourceArg::Stdin => "stdin",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.args.source, SourceArg::Hackrf, "HackRF");
                     ui.selectable_value(&mut self.args.source, SourceArg::Rsp1, "RSP1");
+                    ui.selectable_value(&mut self.args.source, SourceArg::Rtlsdr, "RTL-SDR");
                     ui.selectable_value(&mut self.args.source, SourceArg::File, t(M::SrcFile));
                 });
             if self.args.source == SourceArg::File {
@@ -229,6 +235,21 @@ impl App {
                 ui.separator();
                 ui.label(t(M::Gain));
                 ui.add(egui::Slider::new(&mut self.args.rsp_gain, 1.0..=102.0).step_by(1.0));
+            }
+            if self.args.source == SourceArg::Rtlsdr {
+                ui.separator();
+                ui.label(t(M::Gain));
+                ui.add(egui::Slider::new(&mut self.args.rtl_gain, 0.0..=50.0).step_by(1.0));
+                ui.label(t(M::DirectSampling));
+                egui::ComboBox::from_id_salt("rtl_direct")
+                    .selected_text(["—", "I", "Q"][self.args.rtl_direct.min(2) as usize])
+                    .show_ui(ui, |ui| {
+                        for (v, l) in [(0u8, "—"), (1, "I"), (2, "Q")] {
+                            ui.selectable_value(&mut self.args.rtl_direct, v, l);
+                        }
+                    });
+                ui.label(t(M::Upconverter));
+                ui.add(egui::DragValue::new(&mut self.args.upconverter).speed(100.0).range(0.0..=2_000_000.0));
             }
             ui.separator();
             if self.engine.is_some() {

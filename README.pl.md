@@ -11,7 +11,10 @@ DX cluster.
 > tylko **HackRF One**. Obsługa **SDRplay RSP1** (i jego chińskich klonów) jest
 > eksperymentalna i **wymaga poprawy**: na testowanym dotąd klonie („MSI.SDR”,
 > płytka „SDR Ver. 0.0.1.4”) nie udało się jeszcze odebrać sygnałów; zob.
-> [SDRplay RSP1](#sdrplay-rsp1-i-klony). Trwają prace nad obsługą kolejnych
+> [SDRplay RSP1](#sdrplay-rsp1-i-klony). Obsługiwane są też odbiorniki
+> **RTL-SDR** (testowane na zwykłym RTL2832U + R820T: odbiór UKF i cały tor
+> dekodowania działają, KF wymaga próbkowania bezpośredniego lub konwertera);
+> zob. [RTL-SDR](#rtl-sdr). Trwają prace nad obsługą kolejnych
 > urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
 > IQ na stdout, mogą działać przez `--source stdin` (zob.
 > [Inne źródła](#inne-źródła)), ale nie były testowane.
@@ -21,6 +24,7 @@ DX cluster.
 * Rust (cargo)
 * dla HackRF: `sudo apt install hackrf` (program `hackrf_transfer` i reguły udev)
 * dla SDRplay RSP1 / klonów: `sudo apt install miri-sdr` (zob. niżej)
+* dla RTL-SDR: `sudo apt install rtl-sdr` (zob. niżej)
 
 ## Budowanie
 
@@ -84,6 +88,38 @@ target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 80
 automatycznej regulacji); w GUI wybierz źródło
 „RSP1” i ustaw wzmocnienie suwakiem. Odbiornik jest strojony 250 kHz powyżej
 środka pasma, tak jak HackRF (`--lo-offset`).
+
+### RTL-SDR
+
+Odbiorniki z układem RTL2832U są obsługiwane przez program `rtl_sdr`.
+Sterownik DVB-T w jądrze zajmuje urządzenie, dlatego trzeba go raz wyłączyć:
+
+```sh
+sudo apt install rtl-sdr
+printf 'blacklist dvb_usb_rtl28xxu\n' | sudo tee /etc/modprobe.d/blacklist-rtl.conf
+sudo modprobe -r dvb_usb_rtl28xxu
+```
+
+Potem odłącz odbiornik i podłącz go ponownie. Tuner R820T/R828D zaczyna się
+od ok. 24 MHz, więc sposób odbioru KF zależy od modelu:
+
+* **RTL-SDR Blog V4** – KF działa bezpośrednio (wbudowany konwerter obsługiwany
+  przez sterownik; wymaga wersji librtlsdr ze wsparciem V4).
+* **RTL-SDR Blog V3** – KF przez próbkowanie bezpośrednie na wejściu Q:
+  `--rtl-direct 2` (w GUI: „Próbkowanie bezpośrednie” = Q).
+* **zwykły tuner DVB-T** – próbkowanie bezpośrednie zwykle nie jest
+  doprowadzone do gniazda antenowego, więc potrzebny jest konwerter (np. Ham It
+  Up, 125 MHz: `--upconverter 125000`) albo pasma od 10 m w górę.
+
+```sh
+target/release/skimmer --source rtlsdr --freq 28030
+target/release/skimmer --source rtlsdr --freq 7020 --rtl-direct 2
+target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-gain 30
+```
+
+`--rtl-gain` to wzmocnienie w dB (0–50, domyślnie 40, 0 = automatyczne).
+Odbiornik daje próbki 8-bitowe, więc ma mniejszą dynamikę niż HackRF; jeśli
+silne sygnały tworzą fałszywe kanały, zmniejsz wzmocnienie.
 
 ### Tryb terminalowy
 

@@ -11,7 +11,10 @@ through a built-in DX cluster node.
 > supported and tested. Support for the **SDRplay RSP1** (and its Chinese
 > clones) is experimental and **needs work**: with the clone tested so far
 > (“MSI.SDR”, board “SDR Ver. 0.0.1.4”) no signals were received yet; see
-> [SDRplay RSP1](#sdrplay-rsp1-and-clones). Support for more SDR devices is in
+> [SDRplay RSP1](#sdrplay-rsp1-and-clones). **RTL-SDR** dongles are supported
+> as well (tested with a generic RTL2832U + R820T: VHF reception and the whole
+> decoding chain work, HF needs direct sampling or an upconverter); see
+> [RTL-SDR](#rtl-sdr). Support for more SDR devices is in
 > progress. Until then, other receivers that can stream IQ samples to stdout
 > may work through `--source stdin` (see [Other sources](#other-sources)), but
 > they have not been tested.
@@ -21,6 +24,7 @@ through a built-in DX cluster node.
 * Rust (cargo)
 * for HackRF: `sudo apt install hackrf` (the `hackrf_transfer` program and udev rules)
 * for SDRplay RSP1 / clones: `sudo apt install miri-sdr` (see below)
+* for RTL-SDR: `sudo apt install rtl-sdr` (see below)
 
 ## Building
 
@@ -83,6 +87,38 @@ target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 80
 gain); in the GUI choose “RSP1” as
 the source and use the gain slider. The receiver is tuned 250 kHz above the
 band centre like the HackRF (`--lo-offset`).
+
+### RTL-SDR
+
+RTL2832U dongles are used through the `rtl_sdr` program. The kernel DVB-T
+driver claims the device, so disable it once:
+
+```sh
+sudo apt install rtl-sdr
+printf 'blacklist dvb_usb_rtl28xxu\n' | sudo tee /etc/modprobe.d/blacklist-rtl.conf
+sudo modprobe -r dvb_usb_rtl28xxu
+```
+
+Then unplug the dongle and plug it in again. The R820T/R828D tuner only covers
+about 24 MHz and up, so how you reach the HF bands depends on the dongle:
+
+* **RTL-SDR Blog V4** – HF works directly (built-in upconverter in the driver;
+  this needs a librtlsdr version that supports the V4).
+* **RTL-SDR Blog V3** – HF through direct sampling on the Q input:
+  `--rtl-direct 2` (in the GUI: “Direct sampling” = Q).
+* **generic DVB-T dongle** – direct sampling is usually not wired to the
+  antenna socket, so use an upconverter (e.g. Ham It Up, 125 MHz:
+  `--upconverter 125000`) or stay at 10 m and above.
+
+```sh
+target/release/skimmer --source rtlsdr --freq 28030
+target/release/skimmer --source rtlsdr --freq 7020 --rtl-direct 2
+target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-gain 30
+```
+
+`--rtl-gain` is the gain in dB (0–50, default 40, 0 = automatic). The dongle
+delivers 8-bit samples, so its dynamic range is smaller than the HackRF's;
+lower the gain if strong signals produce spurious channels.
 
 ### Terminal mode
 

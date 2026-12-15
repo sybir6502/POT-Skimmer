@@ -52,6 +52,7 @@ enum Cmd {
 pub enum SourceArg {
     Hackrf,
     Rsp1,
+    Rtlsdr,
     File,
     Stdin,
 }
@@ -91,6 +92,15 @@ pub struct RunArgs {
     /// RSP1: gain in dB (1-102)
     #[arg(long, default_value_t = 60.0)]
     pub rsp_gain: f32,
+    /// RTL-SDR: gain in dB (0 = automatic)
+    #[arg(long, default_value_t = 40.0)]
+    pub rtl_gain: f32,
+    /// RTL-SDR: direct sampling for HF (0 = off, 1 = I input, 2 = Q input, e.g. RTL-SDR Blog V3)
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=2))]
+    pub rtl_direct: u8,
+    /// RTL-SDR: upconverter frequency [kHz], e.g. 125000 for Ham It Up (0 = none)
+    #[arg(long, default_value_t = 0.0)]
+    pub upconverter: f64,
     /// HackRF: tuning offset from band centre [kHz] (avoids the DC spike)
     #[arg(long, default_value_t = 250.0)]
     pub lo_offset: f64,
@@ -119,6 +129,11 @@ impl RunArgs {
         let source = match self.source {
             SourceArg::Hackrf => SourceKind::Hackrf { lna: self.lna, vga: self.vga, amp: self.amp },
             SourceArg::Rsp1 => SourceKind::Rsp1 { gain: self.rsp_gain },
+            SourceArg::Rtlsdr => SourceKind::RtlSdr {
+                gain: self.rtl_gain,
+                direct: self.rtl_direct,
+                upconverter_hz: self.upconverter * 1e3,
+            },
             SourceArg::File => SourceKind::File {
                 path: self
                     .file
@@ -134,6 +149,7 @@ impl RunArgs {
             format: match self.source {
                 SourceArg::Hackrf => SampleFormat::S8,
                 SourceArg::Rsp1 => SampleFormat::Cs16,
+                SourceArg::Rtlsdr => SampleFormat::U8,
                 _ => self.format,
             },
             rate: self.rate,
@@ -224,6 +240,9 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "amp" => M::ArgAmp,
             "lo_offset" => M::ArgLoOffset,
             "rsp_gain" => M::ArgRspGain,
+            "rtl_gain" => M::ArgRtlGain,
+            "rtl_direct" => M::ArgRtlDirect,
+            "upconverter" => M::ArgUpconverter,
             "realtime" => M::ArgRealtime,
             "looping" => M::ArgLoop,
             "telnet_port" => M::ArgTelnetPort,
@@ -317,7 +336,7 @@ fn decode(r: RunArgs) -> Result<()> {
     });
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;
     eprintln!("{}", shared.lock().unwrap().status);
-    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1);
+    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr);
     if live {
         // Live: print a channel summary every 10 s until Ctrl-C.
         loop {
