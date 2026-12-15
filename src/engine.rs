@@ -62,7 +62,7 @@ impl Engine {
     ) -> Result<Engine> {
         let decim = (cfg.rate / cfg.span_hz).round().max(1.0) as usize;
         let (tune_hz, input_center) = match cfg.source {
-            SourceKind::Hackrf { .. } => {
+            SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } => {
                 let t = cfg.band_center_hz + cfg.lo_offset_hz;
                 (t, t)
             }
@@ -106,6 +106,10 @@ impl Engine {
         if let Some(mut c) = src.child.take() {
             if let Some(mut err) = c.stderr.take() {
                 let shared2 = shared.clone();
+                let tag = match cfg.source {
+                    SourceKind::Rsp1 { .. } => "RSP1",
+                    _ => "HackRF",
+                };
                 threads.push(std::thread::spawn(move || {
                     let mut buf = [0u8; 4096];
                     let mut line = String::new();
@@ -118,9 +122,10 @@ impl Engine {
                             let l: String = line.drain(..=p).collect();
                             let l = l.trim();
                             if !l.is_empty() && !l.contains("MiB / ") {
-                                eprintln!("hackrf: {l}");
-                                if l.to_lowercase().contains("error") || l.contains("failed") {
-                                    shared2.lock().unwrap().status = format!("HackRF: {l}");
+                                eprintln!("{tag}: {l}");
+                                let low = l.to_lowercase();
+                                if low.contains("error") || low.contains("failed") || low.contains("no supported") {
+                                    shared2.lock().unwrap().status = format!("{tag}: {l}");
                                 }
                             }
                         }
@@ -176,7 +181,7 @@ impl Engine {
                             std::thread::sleep(due - el);
                         }
                     }
-                    let live = matches!(kind, SourceKind::Hackrf { .. });
+                    let live = kind.is_hardware();
                     if live {
                         // Never block the hardware reader: drop if DSP is behind.
                         if tx.try_send(out).is_err() {

@@ -70,6 +70,8 @@ impl SampleFormat {
 #[derive(Clone, Debug)]
 pub enum SourceKind {
     Hackrf { lna: u32, vga: u32, amp: bool },
+    /// SDRplay RSP1 and clones through `miri_sdr` (libmirisdr-4). Gain in dB, 0 = auto.
+    Rsp1 { gain: f32 },
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
 }
@@ -79,8 +81,16 @@ pub struct OpenSource {
     pub child: Option<Child>,
 }
 
-pub fn hackrf_available() -> bool {
-    Command::new("hackrf_transfer")
+impl SourceKind {
+    /// Live hardware source (tuned by us, must never be blocked).
+    pub fn is_hardware(&self) -> bool {
+        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. })
+    }
+}
+
+/// True if the external capture program `name` can be started.
+pub fn tool_available(name: &str) -> bool {
+    Command::new(name)
         .arg("-h")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -113,6 +123,30 @@ pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
                 .stderr(Stdio::piped())
                 .spawn()
                 .context(t(M::ErrHackrfSpawn))?;
+            let stdout = child.stdout.take().unwrap();
+            Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
+        }
+        SourceKind::Rsp1 { gain } => {
+            let mut child = Command::new("miri_sdr")
+                .args([
+                    "-f",
+                    &format!("{}", tune_hz.round() as u64),
+                    "-s",
+                    &format!("{}", rate.round() as u64),
+                    "-T",
+                    "1", // SDRplay hardware flavour (RSP1 front end)
+                    "-m",
+                    "336", // 14-bit samples delivered as signed 16-bit I/Q
+                    "-w",
+                    "1536000",
+                    "-g",
+                    &format!("{}", gain.max(0.0)),
+                    "-",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context(t(M::ErrMiriSpawn))?;
             let stdout = child.stdout.take().unwrap();
             Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
         }

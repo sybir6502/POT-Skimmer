@@ -7,15 +7,19 @@ Dekoduje jednocześnie wszystkie sygnały telegraficzne w wybranym wycinku pasma
 z odbieranym tekstem. Wykryte stacje publikuje jako spoty we wbudowanym węźle
 DX cluster.
 
-> **Obsługiwany sprzęt:** na razie działa tylko z **HackRF One**. Trwają prace
-> nad obsługą kolejnych urządzeń SDR. Do tego czasu inne odbiorniki, które
-> potrafią wysyłać próbki IQ na stdout, mogą działać przez `--source stdin`
-> (zob. [Inne źródła](#inne-źródła)), ale nie były testowane.
+> **Obsługiwany sprzęt:** na razie w pełni obsługiwany i przetestowany jest
+> tylko **HackRF One**. Obsługa **SDRplay RSP1** (i jego chińskich klonów) jest
+> eksperymentalna i nie była jeszcze testowana na prawdziwych sygnałach; zob.
+> [SDRplay RSP1](#sdrplay-rsp1-i-klony). Trwają prace nad obsługą kolejnych
+> urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
+> IQ na stdout, mogą działać przez `--source stdin` (zob.
+> [Inne źródła](#inne-źródła)), ale nie były testowane.
 
 ## Wymagania
 
 * Rust (cargo)
 * dla HackRF: `sudo apt install hackrf` (program `hackrf_transfer` i reguły udev)
+* dla SDRplay RSP1 / klonów: `sudo apt install miri-sdr` (zob. niżej)
 
 ## Budowanie
 
@@ -36,6 +40,43 @@ HackRF jest strojony 250 kHz powyżej środka pasma (`--lo-offset`), żeby pik D
 nie wypadał w dekodowanym zakresie. Odbiór HF wymaga anteny podłączonej
 bezpośrednio do HackRF (zakres od 1 MHz). Pomaga filtr pasmowy lub
 przedwzmacniacz. Wzmocnienia LNA/VGA ustawia się suwakami w oknie.
+
+### SDRplay RSP1 i klony
+
+RSP1 (oraz chińskie klony zbudowane na tych samych układach Mirics MSi2500 +
+MSi001, identyfikator USB `1df7:2500`) jest obsługiwany przez program
+`miri_sdr` z libmirisdr-4. Jądro Linuksa ma własny sterownik tych układów
+(`msi2500`/`msi001`), ale stroi on tylko 49–960 MHz, więc nie nadaje się do
+KF. Do tego zajmuje urządzenie, dlatego trzeba go wyłączyć.
+
+Jednorazowa konfiguracja:
+
+```sh
+# 1. sterownik w przestrzeni użytkownika i narzędzie miri_sdr
+#    (wpisz dokładnie tak; biblioteka libmirisdr4 zainstaluje się sama)
+sudo apt install miri-sdr
+
+# 2. wyłączenie sterownika jądra, który zajmuje urządzenie
+printf 'blacklist msi2500\nblacklist msi001\n' | sudo tee /etc/modprobe.d/blacklist-msi2500.conf
+sudo modprobe -r msi2500 msi001
+```
+
+Potem odłącz odbiornik i podłącz go ponownie. Te moduły jądra nie obsługują
+żadnych innych urządzeń; żeby je przywrócić, usuń plik
+`/etc/modprobe.d/blacklist-msi2500.conf`.
+
+Uruchomienie:
+
+```sh
+target/release/skimmer --source rsp1 --freq 7020
+target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 40
+```
+
+`--rsp-gain` to wzmocnienie w dB (0 = automatyczne); w GUI wybierz źródło
+„RSP1” i ustaw wzmocnienie suwakiem. Odbiornik jest strojony 250 kHz powyżej
+środka pasma, tak jak HackRF (`--lo-offset`).
+
+### Tryb terminalowy
 
 Tryb terminalowy (bez okna): spoty na stdout, węzeł DX cluster na porcie 7300:
 

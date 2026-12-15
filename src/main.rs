@@ -51,6 +51,7 @@ enum Cmd {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum SourceArg {
     Hackrf,
+    Rsp1,
     File,
     Stdin,
 }
@@ -87,6 +88,9 @@ pub struct RunArgs {
     /// HackRF: enable RF preamplifier (+14 dB)
     #[arg(long)]
     pub amp: bool,
+    /// RSP1: gain in dB (0 = automatic)
+    #[arg(long, default_value_t = 0.0)]
+    pub rsp_gain: f32,
     /// HackRF: tuning offset from band centre [kHz] (avoids the DC spike)
     #[arg(long, default_value_t = 250.0)]
     pub lo_offset: f64,
@@ -114,6 +118,7 @@ impl RunArgs {
     pub fn engine_config(&self) -> Result<EngineConfig> {
         let source = match self.source {
             SourceArg::Hackrf => SourceKind::Hackrf { lna: self.lna, vga: self.vga, amp: self.amp },
+            SourceArg::Rsp1 => SourceKind::Rsp1 { gain: self.rsp_gain },
             SourceArg::File => SourceKind::File {
                 path: self
                     .file
@@ -126,7 +131,11 @@ impl RunArgs {
         };
         Ok(EngineConfig {
             source,
-            format: if self.source == SourceArg::Hackrf { SampleFormat::S8 } else { self.format },
+            format: match self.source {
+                SourceArg::Hackrf => SampleFormat::S8,
+                SourceArg::Rsp1 => SampleFormat::Cs16,
+                _ => self.format,
+            },
             rate: self.rate,
             band_center_hz: self.freq * 1e3,
             span_hz: self.span * 1e3,
@@ -214,6 +223,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "vga" => M::ArgVga,
             "amp" => M::ArgAmp,
             "lo_offset" => M::ArgLoOffset,
+            "rsp_gain" => M::ArgRspGain,
             "realtime" => M::ArgRealtime,
             "looping" => M::ArgLoop,
             "telnet_port" => M::ArgTelnetPort,
@@ -307,7 +317,7 @@ fn decode(r: RunArgs) -> Result<()> {
     });
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;
     eprintln!("{}", shared.lock().unwrap().status);
-    let live = matches!(r.source, SourceArg::Hackrf);
+    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1);
     if live {
         // Live: print a channel summary every 10 s until Ctrl-C.
         loop {

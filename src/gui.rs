@@ -78,7 +78,6 @@ struct App {
     error: Option<String>,
     selected: Option<u64>,
     file_text: String,
-    hackrf_ok: bool,
     started: Instant,
     shot: Option<(String, f32)>,
     shot_done: Arc<Mutex<bool>>,
@@ -101,7 +100,6 @@ impl App {
             error: None,
             selected: None,
             file_text,
-            hackrf_ok: source::hackrf_available(),
             started: Instant::now(),
             // Diagnostics: SKIMMER_SCREENSHOT=path.png:seconds saves the window and exits.
             shot: std::env::var("SKIMMER_SCREENSHOT").ok().and_then(|v| {
@@ -110,18 +108,21 @@ impl App {
             }),
             shot_done: Arc::new(Mutex::new(false)),
         };
-        if app.args.source != SourceArg::Hackrf || app.hackrf_ok {
-            app.start();
-        } else {
-            app.error = Some(
-                t(M::NoHackrf).into(),
-            );
-        }
+        app.start();
         app
     }
 
     fn start(&mut self) {
         self.stop();
+        let missing = match self.args.source {
+            SourceArg::Hackrf if !source::tool_available("hackrf_transfer") => Some(M::NoHackrf),
+            SourceArg::Rsp1 if !source::tool_available("miri_sdr") => Some(M::NoMiriSdr),
+            _ => None,
+        };
+        if let Some(m) = missing {
+            self.error = Some(t(m).into());
+            return;
+        }
         if self.args.source == SourceArg::File {
             self.args.file = Some(self.file_text.clone().into());
             if self.args.input_center.is_none() {
@@ -161,6 +162,7 @@ impl App {
                     || r.lna != self.args.lna
                     || r.vga != self.args.vga
                     || r.amp != self.args.amp
+                    || r.rsp_gain != self.args.rsp_gain
                     || r.source != self.args.source
                     || (self.args.source == SourceArg::File
                         && r.file.as_ref().map(|p| p.display().to_string()) != Some(self.file_text.clone()))
@@ -174,11 +176,13 @@ impl App {
             egui::ComboBox::from_id_salt("src")
                 .selected_text(match self.args.source {
                     SourceArg::Hackrf => "HackRF",
+                    SourceArg::Rsp1 => "RSP1",
                     SourceArg::File => t(M::SrcFile),
                     SourceArg::Stdin => "stdin",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.args.source, SourceArg::Hackrf, "HackRF");
+                    ui.selectable_value(&mut self.args.source, SourceArg::Rsp1, "RSP1");
                     ui.selectable_value(&mut self.args.source, SourceArg::File, t(M::SrcFile));
                 });
             if self.args.source == SourceArg::File {
@@ -220,6 +224,11 @@ impl App {
                 ui.label("VGA");
                 ui.add(egui::Slider::new(&mut self.args.vga, 0..=62).step_by(2.0));
                 ui.checkbox(&mut self.args.amp, "AMP");
+            }
+            if self.args.source == SourceArg::Rsp1 {
+                ui.separator();
+                ui.label(t(M::Gain));
+                ui.add(egui::Slider::new(&mut self.args.rsp_gain, 0.0..=102.0).step_by(1.0));
             }
             ui.separator();
             if self.engine.is_some() {

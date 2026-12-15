@@ -125,6 +125,10 @@ pub enum M {
     Spotter,
     Comment,
     SendSpot,
+    ErrMiriSpawn,
+    NoMiriSdr,
+    ArgRspGain,
+    Gain,
 }
 
 /// Order: en, pl, it, de, es, uk, hr.
@@ -557,6 +561,34 @@ fn table(m: M) -> [&'static str; 7] {
             "📢 Надіслати спот {0} у кластер",
             "📢 Pošalji spot {0} u cluster",
         ],
+        ErrMiriSpawn => [
+            "cannot start miri_sdr (install: sudo apt install miri-sdr)",
+            "nie można uruchomić miri_sdr (zainstaluj: sudo apt install miri-sdr)",
+            "impossibile avviare miri_sdr (installa: sudo apt install miri-sdr)",
+            "miri_sdr kann nicht gestartet werden (installieren: sudo apt install miri-sdr)",
+            "no se puede iniciar miri_sdr (instale: sudo apt install miri-sdr)",
+            "не вдається запустити miri_sdr (встановіть: sudo apt install miri-sdr)",
+            "nije moguće pokrenuti miri_sdr (instalirajte: sudo apt install miri-sdr)",
+        ],
+        NoMiriSdr => [
+            "miri_sdr not found. Install the package: sudo apt install miri-sdr",
+            "Nie znaleziono miri_sdr. Zainstaluj pakiet: sudo apt install miri-sdr",
+            "miri_sdr non trovato. Installa il pacchetto: sudo apt install miri-sdr",
+            "miri_sdr nicht gefunden. Paket installieren: sudo apt install miri-sdr",
+            "No se encontró miri_sdr. Instale el paquete: sudo apt install miri-sdr",
+            "miri_sdr не знайдено. Встановіть пакет: sudo apt install miri-sdr",
+            "miri_sdr nije pronađen. Instalirajte paket: sudo apt install miri-sdr",
+        ],
+        ArgRspGain => [
+            "RSP1: gain in dB (0 = automatic)",
+            "RSP1: wzmocnienie w dB (0 = automatyczne)",
+            "RSP1: guadagno in dB (0 = automatico)",
+            "RSP1: Verstärkung in dB (0 = automatisch)",
+            "RSP1: ganancia en dB (0 = automática)",
+            "RSP1: підсилення в дБ (0 = автоматично)",
+            "RSP1: pojačanje u dB (0 = automatsko)",
+        ],
+        Gain => ["Gain dB", "Wzmocnienie dB", "Guadagno dB", "Verstärkung dB", "Ganancia dB", "Підсилення дБ", "Pojačanje dB"],
     }
 }
 
