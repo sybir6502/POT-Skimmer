@@ -9,7 +9,8 @@ through a built-in DX cluster node.
 
 > **Supported hardware:** at the moment only the **HackRF One** is fully
 > supported and tested. Support for the **SDRplay RSP1** (and its Chinese
-> clones) is experimental and not yet tested on real signals; see
+> clones) is experimental and **needs work**: with the clone tested so far
+> (“MSI.SDR”, board “SDR Ver. 0.0.1.4”) no signals were received yet; see
 > [SDRplay RSP1](#sdrplay-rsp1-and-clones). Support for more SDR devices is in
 > progress. Until then, other receivers that can stream IQ samples to stdout
 > may work through `--source stdin` (see [Other sources](#other-sources)), but
@@ -42,6 +43,12 @@ directly to the HackRF (it covers from 1 MHz). A band-pass filter or a
 preamplifier helps. LNA/VGA gains are set with the sliders in the window.
 
 ### SDRplay RSP1 and clones
+
+> **Needs work.** The tested Chinese clone (“MSI.SDR”, 12-bit, 10 kHz–2 GHz,
+> board “SDR Ver. 0.0.1.4”) starts and streams samples, but only internal noise
+> and spurs are received, on HF and on VHF alike. It is not yet known whether
+> the cause is that particular unit or how libmirisdr programs the tuner.
+> Reports from users with a genuine RSP1 or another clone are welcome.
 
 The RSP1 (and the Chinese clones built on the same Mirics MSi2500 + MSi001
 chips, USB ID `1df7:2500`) is used through the `miri_sdr` program from

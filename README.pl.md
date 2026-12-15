@@ -9,7 +9,8 @@ DX cluster.
 
 > **Obsługiwany sprzęt:** na razie w pełni obsługiwany i przetestowany jest
 > tylko **HackRF One**. Obsługa **SDRplay RSP1** (i jego chińskich klonów) jest
-> eksperymentalna i nie była jeszcze testowana na prawdziwych sygnałach; zob.
+> eksperymentalna i **wymaga poprawy**: na testowanym dotąd klonie („MSI.SDR”,
+> płytka „SDR Ver. 0.0.1.4”) nie udało się jeszcze odebrać sygnałów; zob.
 > [SDRplay RSP1](#sdrplay-rsp1-i-klony). Trwają prace nad obsługą kolejnych
 > urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
 > IQ na stdout, mogą działać przez `--source stdin` (zob.
@@ -42,6 +43,13 @@ bezpośrednio do HackRF (zakres od 1 MHz). Pomaga filtr pasmowy lub
 przedwzmacniacz. Wzmocnienia LNA/VGA ustawia się suwakami w oknie.
 
 ### SDRplay RSP1 i klony
+
+> **Do poprawy.** Testowany chiński klon („MSI.SDR”, 12 bit, 10 kHz–2 GHz,
+> płytka „SDR Ver. 0.0.1.4”) uruchamia się i przesyła próbki, ale odbiera
+> tylko szum własny i zakłócenia, zarówno na KF, jak i na UKF. Nie wiadomo
+> jeszcze, czy winny jest ten egzemplarz, czy sposób ustawiania tunera przez
+> libmirisdr. Mile widziane raporty od użytkowników oryginalnego RSP1 lub
+> innych klonów.
 
 RSP1 (oraz chińskie klony zbudowane na tych samych układach Mirics MSi2500 +
 MSi001, identyfikator USB `1df7:2500`) jest obsługiwany przez program
