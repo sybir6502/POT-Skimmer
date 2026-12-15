@@ -69,15 +69,15 @@ impl Engine {
         // Audio from a transceiver: fixed rate and width, frequency from CAT.
         let mut cat = None;
         let mut rig_state = None;
-        if let SourceKind::Audio { cat: port, baud, manual, .. } = &cfg.source {
+        if let SourceKind::Audio { cat: port, baud, cat_protocol, manual, .. } = &cfg.source {
             let mut st = *manual;
-            if let Some((p, rate)) = crate::cat::resolve_cat(port.as_deref().unwrap_or("none"), *baud)
-                && let Some(mut c) = crate::cat::Cat::open(&p, rate)
+            if let Some((mut c, desc)) =
+                crate::cat::connect(port.as_deref().unwrap_or("none"), *baud, cat_protocol)
             {
                 if let Some(s) = c.poll() {
                     st = s;
                 }
-                eprintln!("CAT: {p} @ {rate} ({})", st.describe());
+                eprintln!("CAT: {desc}: {}", st.describe());
                 cat = Some(c);
             }
             cfg.rate = crate::cat::AUDIO_RATE;

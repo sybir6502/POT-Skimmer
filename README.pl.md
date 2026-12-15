@@ -135,15 +135,24 @@ target/release/skimmer --source audio
 ```
 
 Domyślnie używana jest pierwsza karta dźwiękowa USB (`--audio-device auto`),
-a port CAT jest wyszukiwany automatycznie (`--cat auto`: porty szeregowe USB
-Yaesu oraz CP210x/FTDI/CH340; prędkość jest próbowana najpierw z `--cat-baud`,
-potem 38400, 4800, 9600, 19200 i 115200). Sprawdzany jest tylko pierwszy
-interfejs podwójnego mostka (port „Enhanced” CAT w Yaesu), nigdy port, który
-może sterować PTT. Skimmer dwa razy na sekundę
+a port CAT, protokół i prędkość są wykrywane automatycznie (`--cat auto`,
+`--cat-protocol auto`: porty szeregowe USB Yaesu, Icom oraz CP210x/FTDI/CH340;
+prędkość jest próbowana najpierw z `--cat-baud`, potem 38400, 115200, 4800,
+9600 i 19200). Sprawdzany jest tylko pierwszy interfejs podwójnego mostka
+(port „Enhanced” CAT w Yaesu), nigdy port, który może sterować PTT, a linie
+DTR/RTS są opuszczane zaraz po otwarciu portu. Skimmer dwa razy na sekundę
 odczytuje z radia częstotliwość, tryb (USB/LSB/CW-U/CW-L/DATA) i wysokość tonu
 CW, i nadąża za przestrajaniem, więc spoty mają zawsze prawdziwą częstotliwość.
-CAT korzysta z poleceń Yaesu (`FA`, `MD0`, `KP`), takich samych w FTX-1,
-FTDX10, FTDX101, FT-991A i FT-710 (testowane z FTX-1).
+CAT korzysta albo z poleceń Yaesu (`FA`, `MD0`, `KP`), takich samych w FTX-1,
+FTDX10, FTDX101, FT-991A i FT-710 (testowane z FTX-1), albo z Icom CI-V
+(częstotliwość, tryb i ton CW; IC-7300 pod adresem 94h, sprawdzane są też:
+IC-705, IC-7610, IC-7100, IC-9700, IC-7200, IC-7600, IC-7410, IC-7850/7851,
+IC-7000). CI-V było dotąd testowane tylko na symulatorze.
+
+IC-7300: w *MENU > SET > Connectors* zostaw *CI-V USB Port* = „Unlink from
+[REMOTE]”, *CI-V USB Baud Rate* = 115200 (lub Auto) i domyślny adres CI-V
+94h; ustaw *USB AF/IF Output* = AF i umiarkowany *USB AF Output Level*.
+Jeśli adres był zmieniany, podaj go wprost: `--cat-protocol 94`.
 
 Bez CAT częstotliwość i tryb podaje się ręcznie:
 

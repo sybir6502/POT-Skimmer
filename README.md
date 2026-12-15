@@ -134,14 +134,24 @@ target/release/skimmer --source audio
 ```
 
 By default the first USB sound card is used (`--audio-device auto`) and the
-CAT port is found automatically (`--cat auto`, Yaesu and CP210x/FTDI/CH340
-USB serial ports; the baud rate is tried from `--cat-baud`, then 38400, 4800,
-9600, 19200 and 115200). Only the first interface of a dual-port bridge (the
-Yaesu “Enhanced” CAT port) is probed, never the port that may carry PTT. The skimmer reads the dial frequency,
+CAT port, protocol and baud rate are found automatically (`--cat auto`,
+`--cat-protocol auto`: Yaesu, Icom and CP210x/FTDI/CH340 USB serial ports;
+the baud rate is tried from `--cat-baud`, then 38400, 115200, 4800, 9600 and
+19200). Only the first interface of a dual-port bridge (the Yaesu “Enhanced”
+CAT port) is probed, never the port that may carry PTT, and DTR/RTS are
+lowered right after the port is opened. The skimmer reads the dial frequency,
 mode (USB/LSB/CW-U/CW-L/DATA) and CW pitch from the radio twice a second and
 follows any retuning, so spots always carry the real RF frequency. CAT uses
-Yaesu commands (`FA`, `MD0`, `KP`), which are the same on the FTX-1, FTDX10,
-FTDX101, FT-991A and FT-710 (tested with the FTX-1).
+either Yaesu commands (`FA`, `MD0`, `KP`), the same on the FTX-1, FTDX10,
+FTDX101, FT-991A and FT-710 (tested with the FTX-1), or Icom CI-V (frequency,
+mode and CW pitch; IC-7300 at address 94h, also tried: IC-705, IC-7610,
+IC-7100, IC-9700, IC-7200, IC-7600, IC-7410, IC-7850/7851, IC-7000). CI-V has
+been tested only against a simulator so far.
+
+IC-7300: in *MENU > SET > Connectors* keep *CI-V USB Port* = “Unlink from
+[REMOTE]”, *CI-V USB Baud Rate* = 115200 (or Auto) and the default CI-V
+address 94h; set *USB AF/IF Output* = AF and a moderate *USB AF Output Level*.
+If you changed the address, give it explicitly: `--cat-protocol 94`.
 
 Without CAT give the dial frequency and mode yourself:
 

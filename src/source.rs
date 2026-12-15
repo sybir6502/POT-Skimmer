@@ -84,7 +84,7 @@ pub enum SourceKind {
     RtlSdr { gain: f32, direct: u8, upconverter_hz: f64 },
     /// Audio from a transceiver through `arecord` (48 kHz mono), with optional
     /// CAT control for the dial frequency and mode.
-    Audio { device: String, cat: Option<String>, baud: u32, manual: crate::cat::RigState },
+    Audio { device: String, cat: Option<String>, baud: u32, cat_protocol: String, manual: crate::cat::RigState },
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
 }

@@ -115,9 +115,12 @@ pub struct RunArgs {
     /// Audio: CAT serial port for the dial frequency and mode (auto, none or e.g. /dev/ttyUSB0)
     #[arg(long, default_value = "auto")]
     pub cat: String,
-    /// Audio: CAT baud rate
+    /// Audio: CAT baud rate tried first (others are tried automatically)
     #[arg(long, default_value_t = 38400)]
     pub cat_baud: u32,
+    /// Audio: CAT protocol (auto, yaesu, icom, or an Icom CI-V address in hex, e.g. 94 for the IC-7300)
+    #[arg(long, default_value = "auto")]
+    pub cat_protocol: String,
     /// HackRF: tuning offset from band centre [kHz] (avoids the DC spike)
     #[arg(long, default_value_t = 250.0)]
     pub lo_offset: f64,
@@ -155,6 +158,7 @@ impl RunArgs {
                 device: self.audio_device.clone(),
                 cat: Some(self.cat.clone()),
                 baud: self.cat_baud,
+                cat_protocol: self.cat_protocol.clone(),
                 manual: cat::RigState {
                     dial_hz: self.freq * 1e3,
                     mode: self.audio_mode,
@@ -276,6 +280,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "cw_pitch" => M::ArgCwPitch,
             "cat" => M::ArgCat,
             "cat_baud" => M::ArgCatBaud,
+            "cat_protocol" => M::ArgCatProtocol,
             "realtime" => M::ArgRealtime,
             "looping" => M::ArgLoop,
             "telnet_port" => M::ArgTelnetPort,

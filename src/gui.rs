@@ -171,6 +171,7 @@ impl App {
                     || r.upconverter != self.args.upconverter
                     || r.audio_device != self.args.audio_device
                     || r.cat != self.args.cat
+                    || r.cat_protocol != self.args.cat_protocol
                     || r.audio_mode != self.args.audio_mode
                     || r.cw_pitch != self.args.cw_pitch
                     || r.source != self.args.source

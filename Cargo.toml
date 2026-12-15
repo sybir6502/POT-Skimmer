@@ -11,6 +11,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossbeam-channel = "0.5.17"
 eframe = "0.38"
+libc = "0.2"
 num-complex = "0.4.6"
 png = "0.18.1"
 regex = "1.13.2"

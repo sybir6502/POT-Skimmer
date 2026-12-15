@@ -145,6 +145,7 @@ pub enum M {
     ArgCatBaud,
     SrcAudio,
     AudioDevice,
+    ArgCatProtocol,
 }
 
 /// Order: en, pl, it, de, es, uk, hr.
@@ -748,6 +749,15 @@ fn table(m: M) -> [&'static str; 7] {
             "Tarjeta de sonido",
             "Звукова карта",
             "Zvučna kartica",
+        ],
+        ArgCatProtocol => [
+            "Audio: CAT protocol (auto, yaesu, icom, or an Icom CI-V address in hex, e.g. 94 for the IC-7300)",
+            "Audio: protokół CAT (auto, yaesu, icom lub adres CI-V Icoma szesnastkowo, np. 94 dla IC-7300)",
+            "Audio: protocollo CAT (auto, yaesu, icom o indirizzo CI-V Icom in esadecimale, es. 94 per IC-7300)",
+            "Audio: CAT-Protokoll (auto, yaesu, icom oder Icom-CI-V-Adresse hexadezimal, z. B. 94 für den IC-7300)",
+            "Audio: protocolo CAT (auto, yaesu, icom o dirección CI-V de Icom en hexadecimal, p. ej. 94 para el IC-7300)",
+            "Аудіо: протокол CAT (auto, yaesu, icom або адреса CI-V Icom у hex, напр. 94 для IC-7300)",
+            "Audio: CAT protokol (auto, yaesu, icom ili Icom CI-V adresa heksadecimalno, npr. 94 za IC-7300)",
         ],
     }
 }

@@ -3070,6 +3070,7 @@ dependencies = [
  "clap",
  "crossbeam-channel",
  "eframe",
+ "libc",
  "num-complex",
  "png",
  "regex",
