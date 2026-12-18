@@ -80,6 +80,14 @@ pub struct Candidate {
 
 const CONTEXT_BEFORE: &[&str] = &["CQ", "DE", "TEST", "QRZ", "QRZ?"];
 const CONTEXT_AFTER: &[&str] = &["TEST", "CQ", "K", "UP"];
+/// Short words that follow a callsign in normal CW traffic and must not be
+/// glued onto it ("SP5A K" is not SP5AK).
+const NOT_SUFFIX: &[&str] = &[
+    "K", "KN", "SK", "AR", "BK", "R", "RR", "TU", "UR", "ES", "DE", "CQ", "UP", "QRZ", "QRL",
+    "QSL", "QRS", "QRQ", "PSE", "AGN", "TNX", "TKS", "GL", "GM", "GA", "GE", "GN", "FB", "OM",
+    "HW", "HR", "OP", "NAME", "QTH", "RST", "WX", "TEST", "NR", "EE", "E", "T", "I", "IS",
+    "SRI", "CFM", "ALL", "VY", "DR", "BT", "HI",
+];
 
 impl CallTracker {
     /// Feed newly decoded text; returns callsigns that qualify for a spot.
@@ -102,6 +110,26 @@ impl CallTracker {
     }
 
     fn word(&mut self, w: String, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
+        // A long gap between characters can split a callsign in two
+        // ("IZ2F ME"); glue a short letter group back onto the callsign before
+        // it if the result is a callsign, and take back the count of the part.
+        let mut w = w;
+        if (1..=3).contains(&w.len())
+            && w.bytes().all(|c| c.is_ascii_uppercase())
+            && !NOT_SUFFIX.contains(&w.as_str())
+            && let Some(prev) = self.words.last().and_then(|p| as_callsign(p))
+            && !prev.contains('/')
+            && let Some(merged) = as_callsign(&format!("{prev}{w}"))
+        {
+            if let Some(e) = self.seen.get_mut(&prev) {
+                e.0 = e.0.saturating_sub(1);
+                if e.0 == 0 {
+                    self.seen.remove(&prev);
+                }
+            }
+            self.words.pop();
+            w = merged;
+        }
         // Context for the previous word: "<CALL> TEST", "<CALL> K"
         if CONTEXT_AFTER.contains(&w.as_str())
             && let Some(prev) = self.words.last().and_then(|p| as_callsign(p))
@@ -210,6 +238,19 @@ mod tests {
         assert!(t.feed("CQ SP5ABC ", 10, 1000).is_empty());
         // A one-off misdecode of the same call is not spotted.
         assert!(t.feed("CQ SP5ABG SP5ABG SP5ABC ", 20, 1000).is_empty());
+    }
+
+    #[test]
+    fn split_call() {
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ CQ DE IZ2F ME IZ2F ME K ", 0, 1000);
+        let calls: Vec<_> = c.iter().map(|c| c.call.as_str()).collect();
+        assert_eq!(calls, ["IZ2FME"]);
+        // ordinary words after a call are not glued on
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ DE SP5A SP5A K ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "SP5A");
     }
 
     #[test]
