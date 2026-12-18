@@ -1,4 +1,6 @@
 mod analyzer;
+mod bench;
+mod dataset;
 mod cluster;
 mod cat;
 mod config;
@@ -56,6 +58,10 @@ enum Cmd {
     Decode(RunArgs),
     /// Generate a test IQ signal with several CW stations
     Gen(GenArgs),
+    /// Measure decoding quality on random test stations
+    Bench(BenchArgs),
+    /// Write training data for a neural decoder
+    Dataset(DatasetArgs),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -254,6 +260,79 @@ struct GenArgs {
     seed: u64,
 }
 
+#[derive(Args, Clone, Debug)]
+struct BenchArgs {
+    /// Number of test runs
+    #[arg(long, default_value_t = 20)]
+    runs: u64,
+    /// Length of one run [s]
+    #[arg(long, default_value_t = 60.0)]
+    seconds: f64,
+    /// Stations per run
+    #[arg(long, default_value_t = 12)]
+    stations: usize,
+    /// Lowest station SNR [dB in 50 Hz]
+    #[arg(long, default_value_t = -3.0, allow_hyphen_values = true)]
+    snr_min: f64,
+    /// Highest station SNR [dB in 50 Hz]
+    #[arg(long, default_value_t = 25.0, allow_hyphen_values = true)]
+    snr_max: f64,
+    /// Slowest keying speed [WPM]
+    #[arg(long, default_value_t = 14.0)]
+    wpm_min: f64,
+    /// Fastest keying speed [WPM]
+    #[arg(long, default_value_t = 40.0)]
+    wpm_max: f64,
+    /// Transceiver audio (3 kHz wide, up to 6 stations) instead of IQ
+    #[arg(long)]
+    audio: bool,
+    /// Also write per-station results to this JSON file
+    #[arg(long, value_name = "PATH")]
+    json: Option<String>,
+    /// Random seed
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Worker threads (0 = all processors)
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
+}
+
+#[derive(Args, Clone, Debug)]
+struct DatasetArgs {
+    /// Output directory
+    #[arg(short, long)]
+    out: PathBuf,
+    /// Number of examples
+    #[arg(long, default_value_t = 10000)]
+    count: usize,
+    /// Lowest SNR [dB in 50 Hz]
+    #[arg(long, default_value_t = -6.0, allow_hyphen_values = true)]
+    snr_min: f64,
+    /// Highest SNR [dB in 50 Hz]
+    #[arg(long, default_value_t = 20.0, allow_hyphen_values = true)]
+    snr_max: f64,
+    /// Slowest keying speed [WPM]
+    #[arg(long, default_value_t = 12.0)]
+    wpm_min: f64,
+    /// Fastest keying speed [WPM]
+    #[arg(long, default_value_t = 45.0)]
+    wpm_max: f64,
+    /// Random seed
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Worker threads (0 = all processors)
+    #[arg(long, default_value_t = 0)]
+    threads: usize,
+}
+
+fn threads(n: usize) -> usize {
+    if n > 0 {
+        n
+    } else {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    }
+}
+
 /// Pick the language before clap runs (so `--help` is translated) and remove
 /// the language option from the arguments, so it may appear anywhere:
 /// `--lang pl`, `--lang=pl` or `lang=PL`. `SKIMMER_LANG` is the fallback.
@@ -302,8 +381,11 @@ fn config_args(raw: &mut Vec<OsString>) -> (Vec<OsString>, Option<String>) {
             i += 1;
         }
     }
-    // `gen` takes no settings from the file.
-    let is_gen = raw.get(1).is_some_and(|a| a.to_string_lossy().eq_ignore_ascii_case("gen"));
+    // `gen`, `bench` and `dataset` take no settings from the file.
+    let is_gen = raw.get(1).is_some_and(|a| {
+        let a = a.to_string_lossy().to_lowercase();
+        a == "gen" || a == "bench" || a == "dataset"
+    });
     let Some(path) = path.filter(|_| use_cfg && !is_gen) else { return (Vec::new(), None) };
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -342,7 +424,7 @@ fn prepare_args() -> Vec<OsString> {
     // the command line, which follows, overrides them. `gen` takes none.
     let first = raw.get(1).map(|a| a.to_string_lossy().to_lowercase());
     match first.as_deref() {
-        Some("gen") => {}
+        Some("gen") | Some("bench") | Some("dataset") => {}
         Some("gui") | Some("decode") => {
             raw.splice(2..2, cfg);
         }
@@ -449,6 +531,43 @@ fn localized_command() -> clap::Command {
                 a.help(t(m))
             })
         })
+        .mut_subcommand("bench", |s| {
+            s.about(t(M::CmdBench)).mut_args(|a| {
+                let m = match a.get_id().as_str() {
+                    "runs" => M::BenchRuns,
+                    "seconds" => M::BenchSeconds,
+                    "stations" => M::BenchStations,
+                    "snr_min" => M::ArgSnrMin,
+                    "snr_max" => M::ArgSnrMax,
+                    "wpm_min" => M::ArgWpmMin,
+                    "wpm_max" => M::ArgWpmMax,
+                    "audio" => M::BenchAudio,
+                    "json" => M::BenchJson,
+                    "seed" => M::GenSeed,
+                    "threads" => M::ArgThreads,
+                    "lang" => M::ArgLang,
+                    _ => return a,
+                };
+                a.help(t(m))
+            })
+        })
+        .mut_subcommand("dataset", |s| {
+            s.about(t(M::CmdDataset)).mut_args(|a| {
+                let m = match a.get_id().as_str() {
+                    "out" => M::DatasetOut,
+                    "count" => M::DatasetCount,
+                    "snr_min" => M::ArgSnrMin,
+                    "snr_max" => M::ArgSnrMax,
+                    "wpm_min" => M::ArgWpmMin,
+                    "wpm_max" => M::ArgWpmMax,
+                    "seed" => M::GenSeed,
+                    "threads" => M::ArgThreads,
+                    "lang" => M::ArgLang,
+                    _ => return a,
+                };
+                a.help(t(m))
+            })
+        })
 }
 
 fn main() {
@@ -474,6 +593,30 @@ fn run(cli: Cli) -> Result<()> {
                 Box::new(std::io::BufWriter::new(std::fs::File::create(&g.out)?))
             };
             siggen::generate(&mut out, &stations, g.rate, g.center * 1e3, g.seconds, g.noise, g.format, g.seed)
+        }
+        Some(Cmd::Bench(b)) => {
+            let cfg = bench::BenchCfg {
+                runs: b.runs,
+                seconds: b.seconds,
+                stations: b.stations.max(1),
+                snr: (b.snr_min, b.snr_max),
+                wpm: (b.wpm_min, b.wpm_max),
+                seed: b.seed,
+                audio: b.audio,
+                threads: threads(b.threads),
+            };
+            print!("{}", bench::run(&cfg, b.json.as_deref())?);
+            Ok(())
+        }
+        Some(Cmd::Dataset(d)) => {
+            let cfg = dataset::DatasetCfg {
+                count: d.count,
+                snr: (d.snr_min, d.snr_max),
+                wpm: (d.wpm_min, d.wpm_max),
+                seed: d.seed,
+                threads: threads(d.threads),
+            };
+            dataset::run(&cfg, &d.out)
         }
         Some(Cmd::Decode(r)) => decode(r),
         Some(Cmd::Gui(r)) => gui::run(r),

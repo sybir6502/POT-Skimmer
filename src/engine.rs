@@ -35,7 +35,7 @@ pub struct EngineConfig {
 pub const WATERFALL_COLS: usize = 1200;
 /// Noise window for transceiver audio: about ±400 Hz, so the slope of the
 /// receiver's audio response is not mistaken for signals.
-const AUDIO_NOISE_HALF_WIN: usize = 8;
+pub const AUDIO_NOISE_HALF_WIN: usize = 8;
 
 #[derive(Default)]
 pub struct Shared {

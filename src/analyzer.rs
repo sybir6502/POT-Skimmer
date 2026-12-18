@@ -37,6 +37,16 @@ struct Channel {
     idle: u64,
 }
 
+/// Raw per-frame values of three neighbouring bins, for training data.
+pub struct Tap {
+    pub bin: usize,
+    /// Bins `bin-1, bin, bin+1`, phase-compensated and divided by the noise
+    /// amplitude of `bin`.
+    pub frames: Vec<[Complex32; 3]>,
+    /// Input sample index at the centre of each frame.
+    pub centers: Vec<u64>,
+}
+
 pub struct Analyzer {
     pub fs: f64,
     pub center_hz: f64,
@@ -71,6 +81,11 @@ pub struct Analyzer {
     /// Noise correlation between frames d apart (same bin).
     rho: Vec<f32>,
     noise_half_win: usize,
+    pub tap: Option<Tap>,
+    /// Keep the views of removed channels in `retired` (for evaluation).
+    pub keep_retired: bool,
+    pub retired: Vec<ChannelView>,
+    consumed: u64,
 }
 
 impl Analyzer {
@@ -133,6 +148,10 @@ impl Analyzer {
             sel: Vec::new(),
             rho,
             noise_half_win: NOISE_HALF_WIN,
+            tap: None,
+            keep_retired: false,
+            retired: Vec::new(),
+            consumed: 0,
         }
     }
 
@@ -169,6 +188,7 @@ impl Analyzer {
             start += self.hop;
         }
         self.inbuf.drain(..start);
+        self.consumed += start as u64;
     }
 
     fn frame_at(&mut self, start: usize) {
@@ -178,6 +198,14 @@ impl Analyzer {
         }
         self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
         self.frame += 1;
+        if let Some(b) = self.tap.as_ref().map(|t| t.bin) {
+            let a = 1.0 / self.noise_lin[b].sqrt();
+            let v = [self.bin_value(b - 1) * a, self.bin_value(b) * a, self.bin_value(b + 1) * a];
+            let c = self.consumed + start as u64 + n as u64 / 2;
+            let tap = self.tap.as_mut().unwrap();
+            tap.frames.push(v);
+            tap.centers.push(c);
+        }
 
         let a_avg = (1.0 / (self.fr * 1.0)).max(1.0 / self.frame as f32);
         let a_sc = 1.0 / (self.fr * 2.0);
@@ -233,7 +261,11 @@ impl Analyzer {
                 ch.idle = 0;
             }
             if ch.idle as f32 > IDLE_SECONDS * self.fr {
-                self.channels.swap_remove(i);
+                let c = self.channels.swap_remove(i);
+                if self.keep_retired {
+                    let v = self.view(&c);
+                    self.retired.push(v);
+                }
             } else {
                 i += 1;
             }
@@ -291,7 +323,14 @@ impl Analyzer {
     fn detect(&mut self) {
         // Drop channels that turned out to be leakage of a stronger neighbour.
         let chans = std::mem::take(&mut self.channels);
-        self.channels = chans.into_iter().filter(|c| !self.dominated(c.bin)).collect();
+        let (keep, gone): (Vec<_>, Vec<_>) = chans.into_iter().partition(|c| !self.dominated(c.bin));
+        if self.keep_retired {
+            for c in &gone {
+                let v = self.view(c);
+                self.retired.push(v);
+            }
+        }
+        self.channels = keep;
 
         for i in 3..self.nb - 3 {
             if self.channels.len() >= MAX_CHANNELS {
@@ -345,20 +384,26 @@ impl Analyzer {
         self.bin_freq(bin as f64 + d)
     }
 
+    fn view(&self, c: &Channel) -> ChannelView {
+        ChannelView {
+            id: c.id,
+            freq_hz: self.refined_freq(c.bin),
+            wpm: c.dec.wpm(),
+            snr_db: c.dec.snr_db(),
+            text: c.dec.text.clone(),
+            call: c.calls.best_call().map(|s| s.to_string()),
+            quiet_s: (self.frame.saturating_sub(c.dec.last_mark_frame)) as f32 / self.fr,
+        }
+    }
+
+    /// Bin nearest to frequency `hz`.
+    pub fn bin_of(&self, hz: f64) -> usize {
+        let i = (hz - self.center_hz) * self.n as f64 / self.fs + (self.n / 2) as f64 - self.lo as f64;
+        (i.round().max(0.0) as usize).min(self.nb - 1)
+    }
+
     pub fn views(&self) -> Vec<ChannelView> {
-        let mut v: Vec<ChannelView> = self
-            .channels
-            .iter()
-            .map(|c| ChannelView {
-                id: c.id,
-                freq_hz: self.refined_freq(c.bin),
-                wpm: c.dec.wpm(),
-                snr_db: c.dec.snr_db(),
-                text: c.dec.text.clone(),
-                call: c.calls.best_call().map(|s| s.to_string()),
-                quiet_s: (self.frame.saturating_sub(c.dec.last_mark_frame)) as f32 / self.fr,
-            })
-            .collect();
+        let mut v: Vec<ChannelView> = self.channels.iter().map(|c| self.view(c)).collect();
         v.sort_by(|a, b| a.freq_hz.partial_cmp(&b.freq_hz).unwrap());
         v
     }

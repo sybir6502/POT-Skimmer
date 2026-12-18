@@ -282,6 +282,51 @@ skimmer gen --seconds 60 -o test.iq
 skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
 ```
 
+### Measuring decoding quality
+
+`skimmer bench` creates random stations with random callsigns, texts, speeds
+(14–40 WPM) and SNRs (−3…25 dB in 50 Hz). Some of them have hand keying,
+fading (QSB) or stretched gaps between characters. They go through the same
+analyzer and decoder as live reception, and the decoded text is compared with
+what was really sent:
+
+```sh
+skimmer bench                       # 20 runs × 12 stations × 60 s
+skimmer bench --audio               # transceiver audio (3 kHz)
+skimmer bench --json results.json   # per-station results
+```
+
+The report gives, by SNR and by condition, the share of stations that were
+spotted with the right callsign and the character error rate (CER) of the
+decoded text, plus the number of spots with callsigns that were not on the air
+(busted spots). The same `--seed` gives the same stations, so two versions of
+the decoder can be compared on identical signals.
+
+### Training data for a neural decoder
+
+`skimmer dataset` writes examples for training a neural decoder. Each example
+is one transmission with known text, sometimes with other stations nearby,
+passed through the same FFT analyzer as live reception:
+
+```sh
+skimmer dataset --out data --count 10000   # about 640 MB
+```
+
+The directory holds `features.f16` (float16, 6 values per analysis frame: the
+complex values of the three FFT bins around the station, divided by the noise
+amplitude), `keys.u8` (one byte per frame, 1 = key down), `index.jsonl` (one
+line per example: first frame, frame count, text, SNR, speed, conditions) and
+`meta.json`. In Python:
+
+```python
+import json, numpy as np
+x = np.fromfile("data/features.f16", dtype="<f2").reshape(-1, 6)
+keys = np.fromfile("data/keys.u8", dtype=np.uint8)
+for e in map(json.loads, open("data/index.jsonl")):
+    frames = x[e["frame"]:e["frame"] + e["frames"]]
+    text = e["text"]
+```
+
 ## Language
 
 Messages, the GUI and `--help` are in English by default. Choose another

@@ -282,6 +282,51 @@ skimmer gen --seconds 60 -o test.iq
 skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
 ```
 
+### Pomiar jakości dekodowania
+
+`skimmer bench` tworzy losowe stacje z losowymi znakami, tekstami,
+prędkościami (14–40 WPM) i SNR (−3…25 dB w 50 Hz). Część z nich ma ręczne
+kluczowanie, QSB albo wydłużone przerwy między znakami. Sygnał przechodzi przez
+ten sam analizator i dekoder co przy odbiorze na żywo, a zdekodowany tekst jest
+porównywany z tym, co zostało naprawdę nadane:
+
+```sh
+skimmer bench                       # 20 przebiegów × 12 stacji × 60 s
+skimmer bench --audio               # audio z radia (3 kHz)
+skimmer bench --json wyniki.json    # wyniki każdej stacji
+```
+
+Raport podaje, w podziale na SNR i rodzaj zakłóceń, odsetek stacji zgłoszonych
+z poprawnym znakiem i odsetek błędnych znaków w zdekodowanym tekście (CER), a
+także liczbę spotów ze znakami, których nie było na antenie (błędne spoty). Ten
+sam `--seed` daje te same stacje, więc dwie wersje dekodera można porównać na
+identycznych sygnałach.
+
+### Dane treningowe dla dekodera neuronowego
+
+`skimmer dataset` zapisuje przykłady do trenowania dekodera neuronowego. Każdy
+przykład to jedna transmisja o znanej treści, czasem z innymi stacjami obok,
+przepuszczona przez ten sam analizator FFT co odbiór na żywo:
+
+```sh
+skimmer dataset --out dane --count 10000   # ok. 640 MB
+```
+
+Katalog zawiera `features.f16` (float16, 6 wartości na ramkę analizy: zespolone
+wartości trzech pasm FFT wokół stacji podzielone przez amplitudę szumu),
+`keys.u8` (jeden bajt na ramkę, 1 = klucz wciśnięty), `index.jsonl` (jedna linia
+na przykład: pierwsza ramka, liczba ramek, tekst, SNR, prędkość, warunki) oraz
+`meta.json`. W Pythonie:
+
+```python
+import json, numpy as np
+x = np.fromfile("dane/features.f16", dtype="<f2").reshape(-1, 6)
+keys = np.fromfile("dane/keys.u8", dtype=np.uint8)
+for e in map(json.loads, open("dane/index.jsonl")):
+    frames = x[e["frame"]:e["frame"] + e["frames"]]
+    text = e["text"]
+```
+
 ## Jak to działa
 
 1. **DDC** — przesunięcie częstotliwości (NCO) i wielostopniowa decymacja
