@@ -231,7 +231,7 @@ target/release/skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02M
 Aggregator (6.7) rejestruje tylko skimmer, którego powitanie zaczyna się od
 nazwy znanego mu programu (`Skimmer Server`, `CW Skimmer`, ...). Z opcją
 `--rbn-compat` (albo `rbn_compat = true` w pliku konfiguracyjnym) druga linia
-powitania ma postać `CW Skimmer v.<wersja> is operated by <znak> in <qth>
+powitania ma postać `CW Skimmer v.<wersja> is operated by <imię>, <znak> in <qth>
 (<lokator>)`, którą Aggregator akceptuje. Opcja jest domyślnie wyłączona:
 program przedstawia się wtedy nazwą innego programu, a Aggregator przekazuje
 tę nazwę do RBN. Numer wersji pozostaje własny. Zanim zaczniesz w ten sposób

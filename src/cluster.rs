@@ -257,12 +257,13 @@ impl Cluster {
             // The RBN Aggregator only accepts a second line that starts with a
             // known product name; with "CW Skimmer" it reads the version, the
             // callsign, the QTH and the locator from this single line:
-            // "CW Skimmer v.<ver> is operated by <call> in <qth> (<grid>)".
+            // "CW Skimmer v.<ver> is operated by <name>, <call> in <qth> (<grid>)"
+            // (it cuts the name off before ", <call>", so the comma is required).
             // The version stays our own, so RBN can tell this program apart.
             let qth = if qth.is_empty() { grid.as_str() } else { qth };
             return format!(
                 "Welcome to the {node} Telnet cluster port!\r\n\
-                 CW Skimmer v.{VERSION} is operated by {node} in {qth} ({grid})\r\n\
+                 CW Skimmer v.{VERSION} is operated by {name}, {node} in {qth} ({grid})\r\n\
                  Please enter your callsign:\r\n"
             );
         }
@@ -410,6 +411,9 @@ impl Cluster {
             ),
         );
 
+        // The RBN Aggregator sends its password right after the callsign; a
+        // first line that is not a command is taken to be that and ignored.
+        let mut first = true;
         loop {
             let Some(line) = rd.read_line()? else { break };
             let line = line.trim();
@@ -417,7 +421,13 @@ impl Cluster {
                 self.send_to(id, &self.prompt(&call));
                 continue;
             }
-            match self.command(id, &call, line) {
+            let reply = self.command(id, &call, line);
+            if std::mem::take(&mut first)
+                && matches!(&reply, Reply::Text(t) if t.starts_with("Sorry, unknown command"))
+            {
+                continue;
+            }
+            match reply {
                 Reply::Text(t) => {
                     let mut t = t;
                     if !t.is_empty() && !t.ends_with("\r\n") {
@@ -852,12 +862,23 @@ mod tests {
         let c = Cluster::start(0, &st).unwrap();
         let g = c.greeting();
         let line = g.lines().nth(1).unwrap();
-        assert_eq!(line, "CW Skimmer v.0.1.0 is operated by SQ5TK in Warszawa (KO02MF)".replace("0.1.0", VERSION));
-        // the way the Aggregator reads it
-        let rest = &line[line.find("operated by").unwrap() + 12..];
-        assert_eq!(&rest[..rest.find(" in ").unwrap()], "SQ5TK");
-        let grid = line.split(' ').next_back().unwrap().replace(['(', ')'], "");
+        assert_eq!(
+            line,
+            format!("CW Skimmer v.{VERSION} is operated by Tomek, SQ5TK in Warszawa (KO02MF)")
+        );
+        // the way the Aggregator 6.7 reads it (lengths must not go negative)
+        let tokens: Vec<&str> = line.split(' ').collect();
+        assert_eq!(tokens[2], format!("v.{VERSION}"));
+        let grid = tokens.last().unwrap().replace([')', '('], "");
         assert_eq!(grid, "KO02MF");
+        let s18 = &line[line.find("operated by").unwrap() + 12..];
+        let s19 = &s18[..s18.len() - (3 + grid.len())];
+        let qth = &s19[s19.find(" in ").unwrap() + 4..];
+        assert_eq!(qth, "Warszawa");
+        let s20 = &s19[..s19.len() - (qth.len() + 4)];
+        let call = s20.split(' ').next_back().unwrap();
+        assert_eq!(call, "SQ5TK");
+        assert_eq!(&s20[..s20.len().checked_sub(call.len() + 2).unwrap()], "Tomek");
         assert!(valid_grid("KO02mf") && !valid_grid("KO02") && !valid_grid("ZZ99AA"));
     }
 
