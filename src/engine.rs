@@ -30,6 +30,8 @@ pub struct EngineConfig {
     pub input_center_hz: f64,
     /// HackRF is tuned this far above the band centre to keep the DC spike out.
     pub lo_offset_hz: f64,
+    /// Neural decoder model (text from the network instead of the classic decoder).
+    pub neural: Option<Arc<crate::neural::Model>>,
 }
 
 pub const WATERFALL_COLS: usize = 1200;
@@ -111,6 +113,9 @@ impl Engine {
 
         let mut ddc = Ddc::new(cfg.rate, shift, decim);
         let mut analyzer = Analyzer::new(ddc.out_rate, cfg.band_center_hz);
+        if let Some(m) = &cfg.neural {
+            analyzer.set_neural(m.clone());
+        }
         if cfg.format == SampleFormat::S16mono {
             analyzer.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
         }
@@ -248,6 +253,7 @@ impl Engine {
         {
             let shared = shared.clone();
             let stop = stop.clone();
+            let neural = cfg.neural.clone();
             let rate = cfg.rate;
             let span = cfg.span_hz;
             let mut cur_rig = rig_state;
@@ -272,6 +278,9 @@ impl Engine {
                         ddc = Ddc::new(rate, bc - ic, decim);
                         analyzer = Analyzer::new(ddc.out_rate, bc);
                         analyzer.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
+                        if let Some(m) = &neural {
+                            analyzer.set_neural(m.clone());
+                        }
                         let mut sh = shared.lock().unwrap();
                         sh.rig = new.describe();
                         sh.freq_range = analyzer.freq_range();

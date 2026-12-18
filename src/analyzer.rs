@@ -1,6 +1,7 @@
 //! Spectrum analysis, signal detection and per-channel decoder management.
 
 use crate::decoder::CwDecoder;
+use crate::neural;
 use crate::spots::{CallTracker, Spot};
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -33,6 +34,9 @@ struct Channel {
     id: u64,
     bin: usize,
     dec: CwDecoder,
+    /// Neural decoder; when present it supplies the text, `dec` still
+    /// estimates speed and SNR.
+    nn: Option<neural::Stream>,
     calls: CallTracker,
     idle: u64,
 }
@@ -86,6 +90,7 @@ pub struct Analyzer {
     pub keep_retired: bool,
     pub retired: Vec<ChannelView>,
     consumed: u64,
+    neural: Option<Arc<neural::Model>>,
 }
 
 impl Analyzer {
@@ -152,7 +157,20 @@ impl Analyzer {
             keep_retired: false,
             retired: Vec::new(),
             consumed: 0,
+            neural: None,
         }
+    }
+
+    /// Decode text with a neural network instead of the classic decoder.
+    pub fn set_neural(&mut self, m: Arc<neural::Model>) {
+        self.neural = Some(m);
+    }
+
+    /// Bins `b-1, b, b+1` divided by the noise amplitude of `b` (the neural
+    /// decoder's input, also written by `skimmer dataset`).
+    fn nn_input(&self, b: usize) -> [Complex32; 3] {
+        let a = 1.0 / self.noise_lin[b].sqrt();
+        [self.bin_value(b - 1) * a, self.bin_value(b) * a, self.bin_value(b + 1) * a]
     }
 
     /// Narrow the noise-floor window, for inputs whose noise is not flat
@@ -199,8 +217,7 @@ impl Analyzer {
         self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
         self.frame += 1;
         if let Some(b) = self.tap.as_ref().map(|t| t.bin) {
-            let a = 1.0 / self.noise_lin[b].sqrt();
-            let v = [self.bin_value(b - 1) * a, self.bin_value(b) * a, self.bin_value(b + 1) * a];
+            let v = self.nn_input(b);
             let c = self.consumed + start as u64 + n as u64 / 2;
             let tap = self.tap.as_mut().unwrap();
             tap.frames.push(v);
@@ -246,10 +263,16 @@ impl Analyzer {
         let mut new_spots = Vec::new();
         let mut i = 0;
         while i < self.channels.len() {
-            let z = self.bin_value(self.channels[i].bin);
+            let bin = self.channels[i].bin;
+            let z = self.bin_value(bin);
+            let nn_in = self.neural.is_some().then(|| self.nn_input(bin));
             let ch = &mut self.channels[i];
             ch.dec.process(z, self.noise_lin[ch.bin]);
-            let txt = ch.dec.take_new();
+            let mut txt = ch.dec.take_new();
+            if let (Some(st), Some(m), Some(v)) = (ch.nn.as_mut(), self.neural.as_deref(), nn_in) {
+                st.push(m, v);
+                txt = st.take_new();
+            }
             if !txt.is_empty() {
                 for c in ch.calls.feed(&txt, self.frame, respot) {
                     new_spots.push((ch.bin, c, ch.dec.snr_db(), ch.dec.wpm()));
@@ -365,6 +388,7 @@ impl Analyzer {
                         }
                     d
                 },
+                nn: self.neural.as_ref().map(|_| neural::Stream::new()),
                 calls: CallTracker::default(),
                 idle: 0,
             });
@@ -390,7 +414,7 @@ impl Analyzer {
             freq_hz: self.refined_freq(c.bin),
             wpm: c.dec.wpm(),
             snr_db: c.dec.snr_db(),
-            text: c.dec.text.clone(),
+            text: c.nn.as_ref().map_or(&c.dec.text, |s| &s.text).clone(),
             call: c.calls.best_call().map(|s| s.to_string()),
             quiet_s: (self.frame.saturating_sub(c.dec.last_mark_frame)) as f32 / self.fr,
         }
@@ -416,7 +440,11 @@ impl Analyzer {
             }
         }
         for ch in self.channels.iter_mut() {
-            let t = ch.dec.take_new();
+            let mut t = ch.dec.take_new();
+            if let (Some(st), Some(m)) = (ch.nn.as_mut(), self.neural.as_deref()) {
+                st.finish(m);
+                t = st.take_new();
+            }
             let _ = ch.calls.feed(&t, self.frame, u64::MAX);
         }
     }

@@ -352,6 +352,30 @@ for e in map(json.loads, open("dane/index.jsonl")):
    częstszego znaku są odrzucane. Ten sam znak jest zgłaszany ponownie po
    10 minutach.
 
+### Dekoder neuronowy (eksperymentalny)
+
+`train/train_cw.py` trenuje na tych danych małą sieć splotową (wyjście CTC) i
+zapisuje plik wag `.cwnn`. Trening wymaga PyTorch, najlepiej z kartą NVIDIA
+(na procesorze nadaje się tylko do sprawdzenia skryptu):
+
+```sh
+pip install torch numpy
+python train/train_cw.py --data dane --out model.cwnn
+python train/train_cw.py --data dane --out model.cwnn --resume   # wznowienie
+```
+
+Z opcją `--model` tekst każdego kanału dekoduje sieć zamiast klasycznego
+dekodera (ten nadal szacuje prędkość i SNR). Oba dekodery porównuje się na tych
+samych stacjach przez `skimmer bench`:
+
+```sh
+skimmer --model model.cwnn
+skimmer bench --model model.cwnn
+```
+
+Sieć dekoduje w krokach po ok. 4 s, więc tekst pojawia się kilka sekund później
+niż z klasycznym dekoderem.
+
 ## Język
 
 Domyślnie komunikaty, GUI i `--help` są po angielsku. Inny język wybiera się

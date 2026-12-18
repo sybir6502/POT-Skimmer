@@ -6,6 +6,7 @@ mod cat;
 mod config;
 mod i18n;
 mod decoder;
+mod neural;
 mod dsp;
 mod engine;
 mod siggen;
@@ -163,6 +164,9 @@ pub struct RunArgs {
     /// Telnet greeting in the format the RBN Aggregator recognises (starts with "CW Skimmer")
     #[arg(long)]
     pub rbn_compat: bool,
+    /// Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used
+    #[arg(long, value_name = "PATH")]
+    pub model: Option<PathBuf>,
 }
 
 impl RunArgs {
@@ -228,8 +232,13 @@ impl RunArgs {
             span_hz: self.span * 1e3,
             input_center_hz: self.input_center.unwrap_or(self.freq) * 1e3,
             lo_offset_hz: self.lo_offset * 1e3,
+            neural: load_model(self.model.as_deref())?,
         })
     }
+}
+
+fn load_model(path: Option<&std::path::Path>) -> Result<Option<Arc<neural::Model>>> {
+    path.map(|p| neural::Model::load(p).map(Arc::new)).transpose()
 }
 
 #[derive(Args)]
@@ -295,6 +304,9 @@ struct BenchArgs {
     /// Worker threads (0 = all processors)
     #[arg(long, default_value_t = 0)]
     threads: usize,
+    /// Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used
+    #[arg(long, value_name = "PATH")]
+    model: Option<PathBuf>,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -500,6 +512,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "qth" => M::ArgQth,
             "grid" => M::ArgGrid,
             "rbn_compat" => M::ArgRbnCompat,
+            "model" => M::ArgModel,
             "lang" => M::ArgLang,
             "config" => M::ArgConfig,
             "no_config" => M::ArgNoConfig,
@@ -543,6 +556,7 @@ fn localized_command() -> clap::Command {
                     "wpm_max" => M::ArgWpmMax,
                     "audio" => M::BenchAudio,
                     "json" => M::BenchJson,
+                    "model" => M::ArgModel,
                     "seed" => M::GenSeed,
                     "threads" => M::ArgThreads,
                     "lang" => M::ArgLang,
@@ -604,6 +618,7 @@ fn run(cli: Cli) -> Result<()> {
                 seed: b.seed,
                 audio: b.audio,
                 threads: threads(b.threads),
+                neural: load_model(b.model.as_deref())?,
             };
             print!("{}", bench::run(&cfg, b.json.as_deref())?);
             Ok(())

@@ -327,6 +327,30 @@ for e in map(json.loads, open("data/index.jsonl")):
     text = e["text"]
 ```
 
+### Neural decoder (experimental)
+
+`train/train_cw.py` trains a small convolutional network (CTC output) on this
+data and writes a `.cwnn` weight file. Training needs PyTorch, preferably with
+an NVIDIA GPU (on a CPU it is only good for checking the script):
+
+```sh
+pip install torch numpy
+python train/train_cw.py --data data --out model.cwnn
+python train/train_cw.py --data data --out model.cwnn --resume   # continue
+```
+
+With `--model` the network decodes the text of every channel instead of the
+classic decoder (which still estimates speed and SNR). Compare both on the
+same stations with `skimmer bench`:
+
+```sh
+skimmer --model model.cwnn
+skimmer bench --model model.cwnn
+```
+
+The network decodes in steps of about 4 s, so text appears a few seconds later
+than with the classic decoder.
+
 ## Language
 
 Messages, the GUI and `--help` are in English by default. Choose another

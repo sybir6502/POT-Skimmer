@@ -1,0 +1,383 @@
+//! Neural CW decoder: runs a network trained by `train/train_cw.py`.
+//!
+//! Input: per analysis frame the complex values of the three FFT bins around
+//! a station, divided by the noise amplitude (the same values `skimmer
+//! dataset` writes). Output: characters, decoded with greedy CTC.
+//!
+//! The network (weights in a `.cwnn` file): preprocessing to 9 channels,
+//! two strided convolutions (stride 4 in total), dilated depthwise-separable
+//! residual blocks and a 1×1 output layer. Batch norms are folded into the
+//! convolutions by the exporter. The file carries a test vector that is
+//! checked when the model is loaded.
+
+use anyhow::{bail, Context, Result};
+use num_complex::Complex32;
+use std::path::Path;
+
+struct Block {
+    d: usize,
+    dw: Vec<f32>, // [c][5]
+    dw_b: Vec<f32>,
+    pw: Vec<f32>, // [c][c]
+    pw_b: Vec<f32>,
+}
+
+pub struct Model {
+    c: usize,
+    vocab: Vec<char>,
+    decim: usize,
+    s1: Vec<f32>, // [c][9][7]
+    s1_b: Vec<f32>,
+    s2: Vec<f32>, // [c][c][5]
+    s2_b: Vec<f32>,
+    blocks: Vec<Block>,
+    head: Vec<f32>, // [v][c]
+    head_b: Vec<f32>,
+}
+
+impl std::fmt::Debug for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Model {{ channels: {}, blocks: {} }}", self.c, self.blocks.len())
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn bytes(&mut self, n: usize) -> Result<&[u8]> {
+        if self.0.len() < n {
+            bail!("file too short");
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn u32(&mut self) -> Result<usize> {
+        Ok(u32::from_le_bytes(self.bytes(4)?.try_into().unwrap()) as usize)
+    }
+    fn f32s(&mut self, n: usize) -> Result<Vec<f32>> {
+        Ok(self.bytes(n * 4)?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
+    }
+    fn tensor(&mut self, n: usize) -> Result<Vec<f32>> {
+        let got = self.u32()?;
+        if got != n {
+            bail!("tensor has {got} values, expected {n}");
+        }
+        self.f32s(n)
+    }
+}
+
+fn gelu(x: f32) -> f32 {
+    const K: f32 = 0.797_884_6; // sqrt(2/pi)
+    0.5 * x * (1.0 + (K * (x + 0.044_715 * x * x * x)).tanh())
+}
+
+#[cfg(test)]
+/// Output frames for `t` input frames.
+pub fn out_len(t: usize) -> usize {
+    t.div_ceil(2).div_ceil(2)
+}
+
+/// Strided convolution, channels-major: x [cin][t_in] -> [cout][t_out].
+#[allow(clippy::too_many_arguments)]
+fn conv(x: &[f32], cin: usize, t_in: usize, w: &[f32], b: &[f32], cout: usize, k: usize, stride: usize, pad: usize) -> (Vec<f32>, usize) {
+    let t_out = (t_in + 2 * pad - k) / stride + 1;
+    // shifted, strided copies of the input, one per tap, so the inner loop is contiguous
+    let mut taps = vec![0.0f32; k * cin * t_out];
+    for j in 0..k {
+        for i in 0..cin {
+            let dst = &mut taps[(j * cin + i) * t_out..][..t_out];
+            let src = &x[i * t_in..][..t_in];
+            for (t, d) in dst.iter_mut().enumerate() {
+                let p = (t * stride + j) as isize - pad as isize;
+                if p >= 0 && (p as usize) < t_in {
+                    *d = src[p as usize];
+                }
+            }
+        }
+    }
+    let mut y = vec![0.0f32; cout * t_out];
+    for o in 0..cout {
+        let row = &mut y[o * t_out..][..t_out];
+        row.iter_mut().for_each(|v| *v = b[o]);
+        for i in 0..cin {
+            for j in 0..k {
+                let wv = w[(o * cin + i) * k + j];
+                let src = &taps[(j * cin + i) * t_out..][..t_out];
+                for (r, s) in row.iter_mut().zip(src) {
+                    *r += wv * s;
+                }
+            }
+        }
+    }
+    (y, t_out)
+}
+
+impl Model {
+    pub fn load(path: &Path) -> Result<Model> {
+        let buf = std::fs::read(path).with_context(|| path.display().to_string())?;
+        Self::parse(&buf).with_context(|| path.display().to_string())
+    }
+
+    fn parse(buf: &[u8]) -> Result<Model> {
+        let mut r = Reader(buf);
+        if r.bytes(4)? != b"CWNN" {
+            bail!("not a .cwnn model");
+        }
+        if r.u32()? != 1 {
+            bail!("unsupported model version");
+        }
+        let c = r.u32()?;
+        let nb = r.u32()?;
+        if c == 0 || c > 1024 || nb > 64 {
+            bail!("implausible model size");
+        }
+        let dil: Vec<usize> = (0..nb).map(|_| r.u32()).collect::<Result<_>>()?;
+        let vl = r.u32()?;
+        let vocab: Vec<char> = std::str::from_utf8(r.bytes(vl)?)?.chars().collect();
+        let v = vocab.len() + 1;
+        let decim = r.u32()?;
+        if decim != 4 {
+            bail!("unsupported decimation {decim}");
+        }
+        let nt = r.u32()?;
+        if nt != 4 + 4 * nb + 2 {
+            bail!("unexpected tensor count {nt}");
+        }
+        let s1 = r.tensor(c * 9 * 7)?;
+        let s1_b = r.tensor(c)?;
+        let s2 = r.tensor(c * c * 5)?;
+        let s2_b = r.tensor(c)?;
+        let mut blocks = Vec::new();
+        for &d in &dil {
+            blocks.push(Block {
+                d,
+                dw: r.tensor(c * 5)?,
+                dw_b: r.tensor(c)?,
+                pw: r.tensor(c * c)?,
+                pw_b: r.tensor(c)?,
+            });
+        }
+        let head = r.tensor(v * c)?;
+        let head_b = r.tensor(v)?;
+        let m = Model { c, vocab, decim, s1, s1_b, s2, s2_b, blocks, head, head_b };
+
+        // test vector from the exporter
+        let t = r.u32()?;
+        let x: Vec<[f32; 6]> = r.f32s(t * 6)?.as_chunks::<6>().0.to_vec();
+        let (to, vv) = (r.u32()?, r.u32()?);
+        let want = r.f32s(to * vv)?;
+        let got = m.forward(&x);
+        if got.len() != to || vv != v {
+            bail!("test vector shape mismatch");
+        }
+        let mut worst = 0.0f32;
+        for (g, w) in got.iter().flatten().zip(&want) {
+            worst = worst.max((g - w).abs() / (1.0 + w.abs()));
+        }
+        if worst > 1e-3 {
+            bail!("test vector mismatch ({worst:.2e}): file and program disagree");
+        }
+        Ok(m)
+    }
+
+    pub fn classes(&self) -> usize {
+        self.vocab.len() + 1
+    }
+
+    /// Logits, one row of `classes()` values per output frame.
+    pub fn forward(&self, x: &[[f32; 6]]) -> Vec<Vec<f32>> {
+        let t = x.len();
+        if t == 0 {
+            return Vec::new();
+        }
+        let c = self.c;
+        // preprocessing (train_cw.py: preprocess)
+        let mut p = vec![0.0f32; 9 * t];
+        for (k, f) in x.iter().enumerate() {
+            for b in 0..3 {
+                let (re, im) = (f[2 * b], f[2 * b + 1]);
+                let pw = re * re + im * im;
+                let s = 1.0 / (1.0 + pw / 25.0).sqrt();
+                p[(2 * b) * t + k] = re * s;
+                p[(2 * b + 1) * t + k] = im * s;
+                p[(6 + b) * t + k] = pw.ln_1p();
+            }
+        }
+        let (mut h, t1) = conv(&p, 9, t, &self.s1, &self.s1_b, c, 7, 2, 3);
+        h.iter_mut().for_each(|v| *v = gelu(*v));
+        let (mut h, t2) = conv(&h, c, t1, &self.s2, &self.s2_b, c, 5, 2, 2);
+        h.iter_mut().for_each(|v| *v = gelu(*v));
+        let mut y = vec![0.0f32; c * t2];
+        let mut z = vec![0.0f32; c * t2];
+        for blk in &self.blocks {
+            // depthwise, dilated, k = 5
+            for ch in 0..c {
+                let src = &h[ch * t2..][..t2];
+                let dst = &mut y[ch * t2..][..t2];
+                let w = &blk.dw[ch * 5..][..5];
+                dst.iter_mut().for_each(|v| *v = blk.dw_b[ch]);
+                for (j, &wv) in w.iter().enumerate() {
+                    // dst[t] += wv * src[t + off] where both indices are in 0..t2
+                    let off = (j as isize - 2) * blk.d as isize;
+                    let len = t2 as isize - off.abs();
+                    if len > 0 {
+                        let (a, lo) = (off.max(0) as usize, (-off).max(0) as usize);
+                        let len = len as usize;
+                        for (d, s) in dst[lo..lo + len].iter_mut().zip(&src[a..a + len]) {
+                            *d += wv * s;
+                        }
+                    }
+                }
+                dst.iter_mut().for_each(|v| *v = gelu(*v));
+            }
+            // pointwise
+            for o in 0..c {
+                let row = &mut z[o * t2..][..t2];
+                row.iter_mut().for_each(|v| *v = blk.pw_b[o]);
+                for i in 0..c {
+                    let wv = blk.pw[o * c + i];
+                    for (r, s) in row.iter_mut().zip(&y[i * t2..][..t2]) {
+                        *r += wv * s;
+                    }
+                }
+            }
+            for (hv, zv) in h.iter_mut().zip(&z) {
+                *hv += gelu(*zv);
+            }
+        }
+        let v = self.classes();
+        let mut out = vec![vec![0.0f32; v]; t2];
+        for k in 0..v {
+            let w = &self.head[k * c..][..c];
+            for (tt, row) in out.iter_mut().enumerate() {
+                let mut acc = self.head_b[k];
+                for i in 0..c {
+                    acc += w[i] * h[i * t2 + tt];
+                }
+                row[k] = acc;
+            }
+        }
+        out
+    }
+
+    fn best(&self, row: &[f32]) -> usize {
+        let mut b = 0;
+        for (k, &v) in row.iter().enumerate() {
+            if v > row[b] {
+                b = k;
+            }
+        }
+        b
+    }
+}
+
+/// Greedy CTC over logits, continuing from the previous class `prev`.
+fn ctc_greedy(m: &Model, logits: &[Vec<f32>], prev: &mut usize, out: &mut String) {
+    for row in logits {
+        let b = m.best(row);
+        if b != *prev && b != 0 {
+            out.push(m.vocab[b - 1]);
+        }
+        *prev = b;
+    }
+}
+
+/// Input frames per decoding step and context on each side (multiples of 4).
+const HOP: usize = 1536; // about 4 s
+const CTX: usize = 576; // about 1.5 s
+
+/// Decodes one channel as frames arrive, in steps of about 4 s.
+pub struct Stream {
+    frames: Vec<[f32; 6]>,
+    /// Absolute index of `frames[0]`.
+    base: usize,
+    /// Next input frame whose output has not been decoded (multiple of 4).
+    next: usize,
+    prev: usize,
+    new_text: String,
+    /// Decoded text (bounded).
+    pub text: String,
+}
+
+const MAX_TEXT: usize = 4000;
+
+impl Stream {
+    pub fn new() -> Self {
+        Stream { frames: Vec::new(), base: 0, next: 0, prev: 0, new_text: String::new(), text: String::new() }
+    }
+
+    /// Adds one frame: bins `b-1, b, b+1` divided by the noise amplitude.
+    pub fn push(&mut self, m: &Model, v: [Complex32; 3]) {
+        self.frames.push([v[0].re, v[0].im, v[1].re, v[1].im, v[2].re, v[2].im]);
+        if self.base + self.frames.len() >= self.next + HOP + CTX {
+            self.step(m, self.next + HOP);
+        }
+    }
+
+    /// Decodes everything received so far.
+    pub fn finish(&mut self, m: &Model) {
+        let end = (self.base + self.frames.len()).div_ceil(m.decim) * m.decim;
+        if end > self.next {
+            self.step(m, end);
+        }
+    }
+
+    /// Decode the output for input frames `next..until`.
+    fn step(&mut self, m: &Model, until: usize) {
+        let ws = self.next.saturating_sub(CTX).max(self.base);
+        let we = (until + CTX).min(self.base + self.frames.len());
+        let logits = m.forward(&self.frames[ws - self.base..we - self.base]);
+        let first = (self.next - ws) / m.decim;
+        let last = ((until - ws) / m.decim).min(logits.len());
+        let mut text = String::new();
+        if first < last {
+            ctc_greedy(m, &logits[first..last], &mut self.prev, &mut text);
+        }
+        for ch in text.chars() {
+            if ch == ' ' && (self.text.is_empty() || self.text.ends_with(' ')) {
+                continue;
+            }
+            self.new_text.push(ch);
+            self.text.push(ch);
+        }
+        if self.text.len() > MAX_TEXT {
+            let mut cut = self.text.len() - MAX_TEXT / 2;
+            while !self.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.text.drain(..cut);
+        }
+        self.next = until;
+        let keep_from = self.next.saturating_sub(CTX).max(self.base);
+        self.frames.drain(..keep_from - self.base);
+        self.base = keep_from;
+    }
+
+    pub fn take_new(&mut self) -> String {
+        std::mem::take(&mut self.new_text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lengths() {
+        assert_eq!(out_len(403), 101);
+        assert_eq!(out_len(4), 1);
+        assert_eq!(out_len(5), 2);
+        assert_eq!(out_len(8), 2);
+    }
+
+    #[test]
+    fn conv_matches_definition() {
+        // 1 input channel, 1 output, k = 3, stride 2, pad 1
+        let x = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let (y, t) = conv(&x, 1, 5, &[1.0, 10.0, 100.0], &[0.5], 1, 3, 2, 1);
+        assert_eq!(t, 3);
+        // y[t] = 0.5 + x[2t-1] + 10 x[2t] + 100 x[2t+1]
+        assert_eq!(y, vec![0.5 + 10.0 + 200.0, 0.5 + 2.0 + 30.0 + 400.0, 0.5 + 4.0 + 50.0]);
+    }
+}

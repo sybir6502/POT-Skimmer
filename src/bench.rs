@@ -88,6 +88,7 @@ pub struct BenchCfg {
     pub seed: u64,
     pub audio: bool,
     pub threads: usize,
+    pub neural: Option<std::sync::Arc<crate::neural::Model>>,
 }
 
 struct Rec {
@@ -137,6 +138,9 @@ fn run_one(cfg: &BenchCfg, run: u64) -> RunOut {
     }
     let mut synth = Synth::new(&stations, rate, 0.0, cfg.seconds, 0.1, rng.0);
     let mut an = Analyzer::new(rate, 0.0);
+    if let Some(m) = &cfg.neural {
+        an.set_neural(m.clone());
+    }
     if cfg.audio {
         an.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
     }

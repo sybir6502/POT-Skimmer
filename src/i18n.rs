@@ -177,6 +177,7 @@ pub enum M {
     ArgQth,
     ArgGrid,
     ArgRbnCompat,
+    ArgModel,
     RbnCompatGrid,
     ConfigError,
     ConfigUnknown,
@@ -1073,6 +1074,15 @@ fn table(m: M) -> [&'static str; 7] {
             "Saludo telnet en el formato que reconoce el RBN Aggregator (la segunda línea empieza con \"CW Skimmer\")",
             "Вітання telnet у форматі, який розпізнає RBN Aggregator (другий рядок починається з \"CW Skimmer\")",
             "Telnet pozdrav u formatu koji prepoznaje RBN Aggregator (drugi redak počinje s \"CW Skimmer\")",
+        ],
+        ArgModel => [
+            "Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used",
+            "Model dekodera neuronowego (plik .cwnn z train/train_cw.py); bez niego działa klasyczny dekoder",
+            "Modello del decodificatore neurale (file .cwnn da train/train_cw.py); senza di esso si usa il decodificatore classico",
+            "Modell des neuronalen Dekoders (.cwnn-Datei aus train/train_cw.py); ohne Modell wird der klassische Dekoder verwendet",
+            "Modelo del decodificador neuronal (archivo .cwnn de train/train_cw.py); sin él se usa el decodificador clásico",
+            "Модель нейронного декодера (файл .cwnn з train/train_cw.py); без неї працює класичний декодер",
+            "Model neuronskog dekodera (.cwnn datoteka iz train/train_cw.py); bez njega se koristi klasični dekoder",
         ],
         RbnCompatGrid => [
             "warning: --rbn-compat needs a 6-character --grid locator, the RBN Aggregator will reject \"{0}\"",
