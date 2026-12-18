@@ -33,7 +33,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<()> {
     let (spot_tx, spot_rx) = crossbeam_channel::unbounded::<Spot>();
     let mut cluster_err = None;
     let cluster = if args.telnet_port != 0 {
-        match Cluster::start(args.telnet_port, &args.mycall) {
+        match Cluster::start(args.telnet_port, &args.station()) {
             Ok(c) => {
                 let c2 = c.clone();
                 std::thread::spawn(move || {

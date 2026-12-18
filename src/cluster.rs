@@ -165,8 +165,18 @@ struct User {
     since: u64,
 }
 
+/// Station details announced in the telnet greeting.
+#[derive(Clone, Debug, Default)]
+pub struct Station {
+    pub call: String,
+    pub name: String,
+    pub qth: String,
+    pub grid: String,
+}
+
 struct Inner {
     node: String,
+    station: Station,
     users: Mutex<Vec<User>>,
     spots: Mutex<VecDeque<ClusterSpot>>,
     next_id: AtomicU64,
@@ -180,10 +190,11 @@ pub struct Cluster(Arc<Inner>);
 
 impl Cluster {
     /// Start listening on `port`. `node` is the node callsign (e.g. SP5XYZ).
-    pub fn start(port: u16, node: &str) -> io::Result<Cluster> {
+    pub fn start(port: u16, station: &Station) -> io::Result<Cluster> {
         let listener = TcpListener::bind(("0.0.0.0", port))?;
         let c = Cluster(Arc::new(Inner {
-            node: node.to_uppercase(),
+            node: station.call.to_uppercase(),
+            station: station.clone(),
             users: Mutex::new(Vec::new()),
             spots: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
@@ -217,6 +228,28 @@ impl Cluster {
         let segs = self.0.segments.lock().unwrap();
         let body: Vec<String> = segs.iter().map(|(lo, hi)| format!("{:.1}-{:.1}", lo / 1e3, hi / 1e3)).collect();
         format!("SETT: vlNormal {}", body.join(","))
+    }
+
+    /// Three greeting lines in the shape the RBN Aggregator reads (welcome,
+    /// program and operator, location with a 6-character locator), then the
+    /// callsign prompt.
+    fn greeting(&self) -> String {
+        let st = &self.0.station;
+        let node = &self.0.node;
+        let name = if st.name.trim().is_empty() { node.clone() } else { st.name.trim().to_string() };
+        let grid = st.grid.trim().to_uppercase();
+        let qth = st.qth.trim();
+        let loc = match (qth.is_empty(), grid.is_empty()) {
+            (false, false) => format!("in {qth} ({grid})\r\n"),
+            (true, false) => format!("in {grid} ({grid})\r\n"),
+            (false, true) => format!("in {qth}\r\n"),
+            (true, true) => String::new(),
+        };
+        format!(
+            "Welcome to the {node} Telnet cluster port!\r\n\
+             Linux CW Skimmer v.{VERSION} is operated by {name}, {node}\r\n\
+             {loc}Please enter your callsign:\r\n"
+        )
     }
 
     pub fn node_call(&self) -> &str {
@@ -303,13 +336,7 @@ impl Cluster {
         let mut rd = LineReader::new(stream.try_clone()?);
         // Greeting in the shape of a skimmer telnet port, which the RBN
         // Aggregator parses; the prompt line ends with CR LF.
-        write!(
-            out,
-            "Welcome to the {node} Telnet cluster port!\r\n\
-             Linux CW Skimmer v.{VERSION} is operated by {node}, {node}\r\n\
-             Please enter your callsign:\r\n",
-            node = self.0.node
-        )?;
+        write!(out, "{}", self.greeting())?;
 
         // Login
         let mut call = None;

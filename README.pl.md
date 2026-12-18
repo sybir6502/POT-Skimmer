@@ -196,6 +196,15 @@ jak z każdym innym clustrem:
 telnet localhost 7300
 ```
 
+Linie spotów mają format portu telnet CW Skimmera (`DX de CALL-#: 7011.2
+DL1ABC 30 dB 28 WPM CQ 0526Z`), a port odpowiada na `SKIMMER/SETT`, więc może
+go czytać RBN Aggregator. Aggregator potrzebuje też z powitania 6-znakowego
+lokatora stacji:
+
+```sh
+target/release/skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02MF
+```
+
 Komendy są wzorowane na DXSpider i można je skracać (`SH/D`, `ACC/SPOTS`):
 
 | Komenda | Znaczenie |

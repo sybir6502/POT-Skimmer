@@ -146,6 +146,9 @@ pub enum M {
     SrcAudio,
     AudioDevice,
     ArgCatProtocol,
+    ArgOpName,
+    ArgQth,
+    ArgGrid,
 }
 
 /// Order: en, pl, it, de, es, uk, hr.
@@ -758,6 +761,33 @@ fn table(m: M) -> [&'static str; 7] {
             "Audio: protocolo CAT (auto, yaesu, icom o dirección CI-V de Icom en hexadecimal, p. ej. 94 para el IC-7300)",
             "Аудіо: протокол CAT (auto, yaesu, icom або адреса CI-V Icom у hex, напр. 94 для IC-7300)",
             "Audio: CAT protokol (auto, yaesu, icom ili Icom CI-V adresa heksadecimalno, npr. 94 za IC-7300)",
+        ],
+        ArgOpName => [
+            "Operator name shown in the telnet greeting (default: the callsign)",
+            "Imię operatora w powitaniu telnet (domyślnie: znak)",
+            "Nome dell'operatore nel saluto telnet (predefinito: il nominativo)",
+            "Name des Operators in der Telnet-Begrüßung (Standard: das Rufzeichen)",
+            "Nombre del operador en el saludo telnet (por defecto: el indicativo)",
+            "Ім'я оператора у вітанні telnet (типово: позивний)",
+            "Ime operatera u telnet pozdravu (zadano: pozivni znak)",
+        ],
+        ArgQth => [
+            "Station location (QTH) shown in the telnet greeting",
+            "Lokalizacja stacji (QTH) w powitaniu telnet",
+            "Località della stazione (QTH) nel saluto telnet",
+            "Standort der Station (QTH) in der Telnet-Begrüßung",
+            "Ubicación de la estación (QTH) en el saludo telnet",
+            "Місцезнаходження станції (QTH) у вітанні telnet",
+            "Lokacija stanice (QTH) u telnet pozdravu",
+        ],
+        ArgGrid => [
+            "6-character Maidenhead locator shown in the telnet greeting (needed by the RBN Aggregator)",
+            "6-znakowy lokator QTH w powitaniu telnet (wymagany przez RBN Aggregator)",
+            "Locatore Maidenhead a 6 caratteri nel saluto telnet (richiesto dall'RBN Aggregator)",
+            "6-stelliger Maidenhead-Locator in der Telnet-Begrüßung (vom RBN Aggregator benötigt)",
+            "Localizador Maidenhead de 6 caracteres en el saludo telnet (requerido por el RBN Aggregator)",
+            "6-символьний локатор Maidenhead у вітанні telnet (потрібен для RBN Aggregator)",
+            "Maidenhead lokator od 6 znakova u telnet pozdravu (potreban za RBN Aggregator)",
         ],
     }
 }

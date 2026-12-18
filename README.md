@@ -196,6 +196,15 @@ client can connect as to any other cluster:
 telnet localhost 7300
 ```
 
+Spot lines use CW Skimmer's telnet format (`DX de CALL-#: 7011.2 DL1ABC 30 dB
+28 WPM CQ 0526Z`) and the port answers `SKIMMER/SETT`, so the RBN Aggregator
+can read it. The Aggregator also needs the station's 6-character locator from
+the greeting:
+
+```sh
+target/release/skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02MF
+```
+
 The commands follow DXSpider and can be abbreviated (`SH/D`, `ACC/SPOTS`):
 
 | Command | Meaning |

@@ -136,6 +136,26 @@ pub struct RunArgs {
     /// Callsign used as the "spotter" in the telnet server
     #[arg(long, default_value = "SKIMMER")]
     pub mycall: String,
+    /// Operator name shown in the telnet greeting (default: the callsign)
+    #[arg(long, default_value = "")]
+    pub op_name: String,
+    /// Station location (QTH) shown in the telnet greeting
+    #[arg(long, default_value = "")]
+    pub qth: String,
+    /// 6-character Maidenhead locator shown in the telnet greeting (needed by the RBN Aggregator)
+    #[arg(long, default_value = "")]
+    pub grid: String,
+}
+
+impl RunArgs {
+    pub fn station(&self) -> cluster::Station {
+        cluster::Station {
+            call: self.mycall.clone(),
+            name: self.op_name.clone(),
+            qth: self.qth.clone(),
+            grid: self.grid.clone(),
+        }
+    }
 }
 
 impl Default for RunArgs {
@@ -285,6 +305,9 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "looping" => M::ArgLoop,
             "telnet_port" => M::ArgTelnetPort,
             "mycall" => M::ArgMycall,
+            "op_name" => M::ArgOpName,
+            "qth" => M::ArgQth,
+            "grid" => M::ArgGrid,
             "lang" => M::ArgLang,
             _ => return a,
         };
@@ -350,7 +373,7 @@ fn decode(r: RunArgs) -> Result<()> {
     let shared = Arc::new(Mutex::new(Shared::default()));
     let (stx, srx) = crossbeam_channel::unbounded::<spots::Spot>();
     let cluster = if r.telnet_port != 0 {
-        match cluster::Cluster::start(r.telnet_port, &r.mycall) {
+        match cluster::Cluster::start(r.telnet_port, &r.station()) {
             Ok(c) => {
                 eprintln!("{}", tf(M::TelnetListening, &[&r.telnet_port, &c.node_call()]));
                 Some(c)
