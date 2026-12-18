@@ -283,7 +283,7 @@ impl Cluster {
         let mut rd = LineReader::new(stream.try_clone()?);
         write!(
             out,
-            "\r\nWelcome to {node}, a DX cluster node built into skimmer {VERSION} (Linux CW skimmer).\r\n\r\nlogin: ",
+            "\r\nWelcome to {node}, a DX cluster node built into skimmer {VERSION} (Linux CW skimmer).\r\n\r\nPlease enter your callsign: ",
             node = self.0.node
         )?;
 
@@ -293,7 +293,7 @@ impl Cluster {
             let Some(line) = rd.read_line()? else { return Ok(()) };
             let c = line.trim().to_uppercase();
             if c.is_empty() {
-                write!(out, "login: ")?;
+                write!(out, "Please enter your callsign: ")?;
                 continue;
             }
             if valid_login(&c) {
@@ -302,7 +302,7 @@ impl Cluster {
             }
             write!(out, "Sorry, '{c}' is not a valid callsign.\r\n")?;
             if attempt < 3 {
-                write!(out, "login: ")?;
+                write!(out, "Please enter your callsign: ")?;
             } else {
                 write!(out, "Too many failed attempts, goodbye.\r\n")?;
             }
