@@ -154,6 +154,9 @@ pub struct RunArgs {
     /// 6-character Maidenhead locator shown in the telnet greeting (needed by the RBN Aggregator)
     #[arg(long, default_value = "")]
     pub grid: String,
+    /// Telnet greeting in the format the RBN Aggregator recognises (starts with "CW Skimmer")
+    #[arg(long)]
+    pub rbn_compat: bool,
 }
 
 impl RunArgs {
@@ -163,6 +166,7 @@ impl RunArgs {
             name: self.op_name.clone(),
             qth: self.qth.clone(),
             grid: self.grid.clone(),
+            rbn_compat: self.rbn_compat,
         }
     }
 }
@@ -413,6 +417,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "op_name" => M::ArgOpName,
             "qth" => M::ArgQth,
             "grid" => M::ArgGrid,
+            "rbn_compat" => M::ArgRbnCompat,
             "lang" => M::ArgLang,
             "config" => M::ArgConfig,
             "no_config" => M::ArgNoConfig,

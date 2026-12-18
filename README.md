@@ -227,6 +227,16 @@ the greeting:
 target/release/skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02MF
 ```
 
+The Aggregator (6.7) only registers a skimmer whose greeting starts with the
+name of a program it knows (`Skimmer Server`, `CW Skimmer`, ...). With
+`--rbn-compat` (or `rbn_compat = true` in the configuration file) the second
+line of the greeting becomes `CW Skimmer v.<version> is operated by <call> in
+<qth> (<grid>)`, which the Aggregator accepts. The option is off by default:
+it makes this program introduce itself under the name of another program, and
+the Aggregator passes that name on to the RBN. The version number stays this
+program's own. Before you send spots to the RBN this way, ask the RBN team
+whether they accept them.
+
 The commands follow DXSpider and can be abbreviated (`SH/D`, `ACC/SPOTS`):
 
 | Command | Meaning |

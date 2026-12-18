@@ -8,6 +8,9 @@ mycall = SP5XYZ
 op-name = Jan
 qth = Warszawa
 grid = KO02MF
+# Greeting the RBN Aggregator recognises ("CW Skimmer v.<ver> is operated
+# by ..."); see README before enabling
+# rbn_compat = true
 
 # Language: en, pl, it, de, es, uk, hr
 # lang = pl

@@ -172,6 +172,8 @@ pub struct Station {
     pub name: String,
     pub qth: String,
     pub grid: String,
+    /// Greeting in the format the RBN Aggregator recognises
+    pub rbn_compat: bool,
 }
 
 struct Inner {
@@ -192,6 +194,12 @@ impl Cluster {
     /// Start listening on `port`. `node` is the node callsign (e.g. SP5XYZ).
     pub fn start(port: u16, station: &Station) -> io::Result<Cluster> {
         let listener = TcpListener::bind(("0.0.0.0", port))?;
+        if station.rbn_compat && !valid_grid(station.grid.trim()) {
+            eprintln!(
+                "{}",
+                crate::i18n::tf(crate::i18n::M::RbnCompatGrid, &[&station.grid.trim()])
+            );
+        }
         let c = Cluster(Arc::new(Inner {
             node: station.call.to_uppercase(),
             station: station.clone(),
@@ -245,6 +253,19 @@ impl Cluster {
             (false, true) => format!("in {qth}\r\n"),
             (true, true) => String::new(),
         };
+        if st.rbn_compat {
+            // The RBN Aggregator only accepts a second line that starts with a
+            // known product name; with "CW Skimmer" it reads the version, the
+            // callsign, the QTH and the locator from this single line:
+            // "CW Skimmer v.<ver> is operated by <call> in <qth> (<grid>)".
+            // The version stays our own, so RBN can tell this program apart.
+            let qth = if qth.is_empty() { grid.as_str() } else { qth };
+            return format!(
+                "Welcome to the {node} Telnet cluster port!\r\n\
+                 CW Skimmer v.{VERSION} is operated by {node} in {qth} ({grid})\r\n\
+                 Please enter your callsign:\r\n"
+            );
+        }
         format!(
             "Welcome to the {node} Telnet cluster port!\r\n\
              Linux CW Skimmer v.{VERSION} is operated by {name}, {node}\r\n\
@@ -820,6 +841,27 @@ mod tests {
     }
 
     #[test]
+    fn rbn_greeting() {
+        let st = Station {
+            call: "sq5tk".into(),
+            name: "Tomek".into(),
+            qth: "Warszawa".into(),
+            grid: "ko02mf".into(),
+            rbn_compat: true,
+        };
+        let c = Cluster::start(0, &st).unwrap();
+        let g = c.greeting();
+        let line = g.lines().nth(1).unwrap();
+        assert_eq!(line, "CW Skimmer v.0.1.0 is operated by SQ5TK in Warszawa (KO02MF)".replace("0.1.0", VERSION));
+        // the way the Aggregator reads it
+        let rest = &line[line.find("operated by").unwrap() + 12..];
+        assert_eq!(&rest[..rest.find(" in ").unwrap()], "SQ5TK");
+        let grid = line.split(' ').next_back().unwrap().replace(['(', ')'], "");
+        assert_eq!(grid, "KO02MF");
+        assert!(valid_grid("KO02mf") && !valid_grid("KO02") && !valid_grid("ZZ99AA"));
+    }
+
+    #[test]
     fn logins() {
         assert!(valid_login("SP5ABC"));
         assert!(valid_login("SP5ABC-2"));
@@ -850,4 +892,13 @@ mod tests {
         assert!(!f.passes(&s(7020.0, false)));
         assert!(f.passes(&s(7050.0, false)));
     }
+}
+
+/// 6-character Maidenhead locator, e.g. KO02MF
+fn valid_grid(g: &str) -> bool {
+    let b = g.as_bytes();
+    b.len() == 6
+        && b[..2].iter().all(|c| (b'A'..=b'R').contains(&c.to_ascii_uppercase()))
+        && b[2..4].iter().all(u8::is_ascii_digit)
+        && b[4..].iter().all(|c| (b'A'..=b'X').contains(&c.to_ascii_uppercase()))
 }
