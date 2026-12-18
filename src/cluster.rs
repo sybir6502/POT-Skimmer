@@ -306,7 +306,7 @@ impl Cluster {
         write!(
             out,
             "Welcome to the {node} Telnet cluster port!\r\n\
-             skimmer v.{VERSION} (Linux CW skimmer) is operated by {node}, {node}\r\n\
+             Linux CW Skimmer v.{VERSION} is operated by {node}, {node}\r\n\
              Please enter your callsign:\r\n",
             node = self.0.node
         )?;
