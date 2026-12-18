@@ -364,6 +364,12 @@ fn decode(r: RunArgs) -> Result<()> {
         None
     };
     let mycall = format!("{}-#", r.mycall.to_uppercase());
+    let cluster_seg = cluster.clone();
+    let set_segment = |sh: &Shared| {
+        if let Some(c) = &cluster_seg {
+            c.set_segment(sh.freq_range.0, sh.freq_range.1);
+        }
+    };
     let printer = std::thread::spawn(move || {
         for s in srx {
             println!("{}", s.cluster_line(&mycall));
@@ -373,6 +379,7 @@ fn decode(r: RunArgs) -> Result<()> {
         }
     });
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;
+    set_segment(&shared.lock().unwrap());
     eprintln!("{}", shared.lock().unwrap().status);
     let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr | SourceArg::Audio);
     if live {
@@ -380,6 +387,7 @@ fn decode(r: RunArgs) -> Result<()> {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(10));
             let sh = shared.lock().unwrap();
+            set_segment(&sh);
             let load = format!("{:.0}", sh.dsp_load * 100.0);
             eprintln!("{}", tf(M::LiveSummary, &[&sh.channels.len(), &load]));
             if !sh.rig.is_empty() {

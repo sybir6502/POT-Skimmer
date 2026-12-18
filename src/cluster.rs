@@ -170,6 +170,8 @@ struct Inner {
     users: Mutex<Vec<User>>,
     spots: Mutex<VecDeque<ClusterSpot>>,
     next_id: AtomicU64,
+    /// Frequency ranges being decoded (Hz), reported by SKIMMER/SETT.
+    segments: Mutex<Vec<(f64, f64)>>,
 }
 
 /// Handle to the running cluster node (cheap to clone).
@@ -185,6 +187,7 @@ impl Cluster {
             users: Mutex::new(Vec::new()),
             spots: Mutex::new(VecDeque::new()),
             next_id: AtomicU64::new(1),
+            segments: Mutex::new(Vec::new()),
         }));
         let c2 = c.clone();
         std::thread::spawn(move || {
@@ -199,6 +202,21 @@ impl Cluster {
             }
         });
         Ok(c)
+    }
+
+    /// Set the frequency range currently decoded (Hz).
+    pub fn set_segment(&self, lo_hz: f64, hi_hz: f64) {
+        let mut s = self.0.segments.lock().unwrap();
+        if s.len() != 1 || s[0] != (lo_hz, hi_hz) {
+            *s = vec![(lo_hz, hi_hz)];
+        }
+    }
+
+    /// CW Skimmer's answer to SETT: validation level and skimmed segments.
+    fn sett(&self) -> String {
+        let segs = self.0.segments.lock().unwrap();
+        let body: Vec<String> = segs.iter().map(|(lo, hi)| format!("{:.1}-{:.1}", lo / 1e3, hi / 1e3)).collect();
+        format!("SETT: vlNormal {}", body.join(","))
     }
 
     pub fn node_call(&self) -> &str {
@@ -217,7 +235,9 @@ impl Cluster {
     /// Publish a spot found by the skimmer (spotter `NODE-#`, RBN convention).
     pub fn add_skimmer_spot(&self, s: &Spot) {
         let comment = format!(
-            "CW {} dB {} WPM {}",
+            // CW Skimmer's telnet format: no mode column, "<snr> dB" right after
+            // the call; the RBN Aggregator rejects lines with a mode field.
+            "{:>2} dB  {:>2} WPM  {}",
             s.snr_db.round() as i32,
             s.wpm.round() as i32,
             if s.cq { "CQ" } else { "DE" }
@@ -281,28 +301,40 @@ impl Cluster {
         stream.set_write_timeout(Some(Duration::from_secs(3)))?;
         let mut out = stream.try_clone()?;
         let mut rd = LineReader::new(stream.try_clone()?);
+        // Greeting in the shape of a skimmer telnet port, which the RBN
+        // Aggregator parses; the prompt line ends with CR LF.
         write!(
             out,
-            "\r\nWelcome to {node}, a DX cluster node built into skimmer {VERSION} (Linux CW skimmer).\r\n\r\nPlease enter your callsign: ",
+            "Welcome to the {node} Telnet cluster port!\r\n\
+             skimmer v.{VERSION} (Linux CW skimmer) is operated by {node}, {node}\r\n\
+             Please enter your callsign:\r\n",
             node = self.0.node
         )?;
 
         // Login
         let mut call = None;
-        for attempt in 1..=3 {
+        let mut attempt = 0;
+        while attempt < 3 {
             let Some(line) = rd.read_line()? else { return Ok(()) };
             let c = line.trim().to_uppercase();
             if c.is_empty() {
-                write!(out, "Please enter your callsign: ")?;
                 continue;
             }
+            // The Aggregator may send commands (SKIMMER/SETT, PASSWORD …)
+            // before its callsign: answer them without counting an attempt.
+            if c.starts_with("SKIMMER/") || c == "SETT" || c.starts_with("PASSWORD") {
+                let reply = if c.ends_with("SETT") { self.sett() } else { format!("Unknown command: \"{c}\"") };
+                write!(out, "{reply}\r\nPlease enter your callsign:\r\n")?;
+                continue;
+            }
+            attempt += 1;
             if valid_login(&c) {
                 call = Some(c);
                 break;
             }
             write!(out, "Sorry, '{c}' is not a valid callsign.\r\n")?;
             if attempt < 3 {
-                write!(out, "Please enter your callsign: ")?;
+                write!(out, "Please enter your callsign:\r\n")?;
             } else {
                 write!(out, "Too many failed attempts, goodbye.\r\n")?;
             }
@@ -384,6 +416,10 @@ impl Cluster {
             s.trim().to_string()
         };
 
+        // CW Skimmer commands used by the RBN Aggregator.
+        if (verb == "skimmer" && obj == "sett") || (verb == "sett" && obj.is_empty()) {
+            return Reply::Text(self.sett());
+        }
         if obj.is_empty() {
             if verb == "dx" {
                 return Reply::Text(self.cmd_dx(call, args, &rest));

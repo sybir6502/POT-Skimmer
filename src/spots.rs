@@ -48,7 +48,7 @@ impl Spot {
     /// DX-cluster style line.
     pub fn cluster_line(&self, spotter: &str) -> String {
         let comment = format!(
-            "CW {:>2} dB {:>2} WPM {}",
+            "{:>2} dB  {:>2} WPM  {}",
             self.snr_db.round() as i32,
             self.wpm.round() as i32,
             if self.cq { "CQ" } else { "DE" }

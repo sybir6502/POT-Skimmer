@@ -296,6 +296,11 @@ impl App {
             }
         });
         let sh = self.shared.lock().unwrap();
+        if let Some(c) = &self.cluster
+            && sh.running
+        {
+            c.set_segment(sh.freq_range.0, sh.freq_range.1);
+        }
         ui.horizontal(|ui| {
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::from_rgb(255, 110, 90), e);
