@@ -175,6 +175,29 @@ amixer -c 1 cset name='Auto Gain Control' off
 amixer -c 1 cset name='Mic Capture Volume' 18
 ```
 
+### Plik konfiguracyjny
+
+Ustawienia używane za każdym razem można zapisać w
+`~/.config/skimmer/skimmer.conf` (lub w pliku wskazanym przez
+`--config ŚCIEŻKA` / `$SKIMMER_CONFIG`), po jednym `klucz = wartość` w linii;
+kluczami są długie nazwy opcji. Opcje podane w wierszu poleceń mają
+pierwszeństwo przed plikiem, a `--no-config` go pomija. Opisany przykład jest
+w [`skimmer.conf.example`](skimmer.conf.example):
+
+```sh
+mkdir -p ~/.config/skimmer
+cp skimmer.conf.example ~/.config/skimmer/skimmer.conf
+```
+
+```ini
+mycall = SQ5TK
+op-name = Jan
+qth = Warszawa
+grid = KO02MF
+lang = pl
+source = audio
+```
+
 ### Tryb terminalowy
 
 Tryb terminalowy (bez okna): spoty na stdout, węzeł DX cluster na porcie 7300:

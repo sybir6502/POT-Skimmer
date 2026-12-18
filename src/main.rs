@@ -1,6 +1,7 @@
 mod analyzer;
 mod cluster;
 mod cat;
+mod config;
 mod i18n;
 mod decoder;
 mod dsp;
@@ -37,6 +38,14 @@ struct Cli {
     #[arg(long, global = true, value_enum, ignore_case = true)]
     #[allow(dead_code)] // consumed in prepare_args, kept here for --help
     lang: Option<Lang>,
+    /// Configuration file (default ~/.config/skimmer/skimmer.conf)
+    #[arg(long, global = true, value_name = "PATH")]
+    #[allow(dead_code)] // consumed in prepare_args, kept here for --help
+    config: Option<PathBuf>,
+    /// Do not read the configuration file
+    #[arg(long, global = true)]
+    #[allow(dead_code)] // consumed in prepare_args, kept here for --help
+    no_config: bool,
 }
 
 #[derive(Subcommand)]
@@ -244,10 +253,106 @@ struct GenArgs {
 /// Pick the language before clap runs (so `--help` is translated) and remove
 /// the language option from the arguments, so it may appear anywhere:
 /// `--lang pl`, `--lang=pl` or `lang=PL`. `SKIMMER_LANG` is the fallback.
+/// Long options of the decode/gui commands: (all names, names of value-less flags).
+fn run_option_names() -> (Vec<String>, Vec<String>) {
+    let cmd = Cli::command();
+    let mut names = Vec::new();
+    let mut flags = Vec::new();
+    if let Some(sub) = cmd.find_subcommand("decode") {
+        for a in sub.get_arguments() {
+            if let Some(l) = a.get_long() {
+                names.push(l.to_string());
+                if !a.get_action().takes_values() {
+                    flags.push(l.to_string());
+                }
+            }
+        }
+    }
+    (names, flags)
+}
+
+/// Read the configuration file and return the arguments it stands for and
+/// its language setting. `--config PATH` and `--no-config` are taken out of
+/// `raw` here.
+fn config_args(raw: &mut Vec<OsString>) -> (Vec<OsString>, Option<String>) {
+    let mut path = config::default_path();
+    let mut explicit = false;
+    let mut use_cfg = true;
+    let mut i = 1;
+    while i < raw.len() {
+        let a = raw[i].to_string_lossy().to_string();
+        if a == "--no-config" {
+            use_cfg = false;
+            raw.remove(i);
+        } else if a == "--config" {
+            raw.remove(i);
+            if i < raw.len() {
+                path = Some(PathBuf::from(raw.remove(i)));
+                explicit = true;
+            }
+        } else if let Some(p) = a.strip_prefix("--config=") {
+            path = Some(PathBuf::from(p));
+            explicit = true;
+            raw.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    // `gen` takes no settings from the file.
+    let is_gen = raw.get(1).is_some_and(|a| a.to_string_lossy().eq_ignore_ascii_case("gen"));
+    let Some(path) = path.filter(|_| use_cfg && !is_gen) else { return (Vec::new(), None) };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => return (Vec::new(), None),
+        Err(e) => {
+            eprintln!("{}", tf(M::ConfigError, &[&path.display(), &e]));
+            std::process::exit(2);
+        }
+    };
+    let pairs = match config::parse(&text) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{}", tf(M::ConfigError, &[&path.display(), &e]));
+            std::process::exit(2);
+        }
+    };
+    let (names, flags) = run_option_names();
+    let mut lang = None;
+    let mut known = Vec::new();
+    for (k, v) in pairs {
+        if k == "lang" {
+            lang = Some(v);
+        } else if names.contains(&k) && k != "help" {
+            known.push((k, v));
+        } else {
+            eprintln!("{}", tf(M::ConfigUnknown, &[&path.display(), &k]));
+        }
+    }
+    (config::to_args(&known, &flags).into_iter().map(OsString::from).collect(), lang)
+}
+
 fn prepare_args() -> Vec<OsString> {
-    let mut lang = std::env::var("SKIMMER_LANG").ok().and_then(|v| Lang::parse(&v));
+    let mut raw: Vec<OsString> = std::env::args_os().collect();
+    let (cfg, cfg_lang) = config_args(&mut raw);
+    // Config values go right after the subcommand (or the program name), so
+    // the command line, which follows, overrides them. `gen` takes none.
+    let first = raw.get(1).map(|a| a.to_string_lossy().to_lowercase());
+    match first.as_deref() {
+        Some("gen") => {}
+        Some("gui") | Some("decode") => {
+            raw.splice(2..2, cfg);
+        }
+        _ => {
+            raw.splice(1..1, cfg);
+        }
+    }
+
+    let mut lang = cfg_lang.as_deref().and_then(Lang::parse);
+    if let Some(l) = std::env::var("SKIMMER_LANG").ok().and_then(|v| Lang::parse(&v)) {
+        lang = Some(l);
+    }
     let mut out = Vec::new();
-    let mut it = std::env::args_os();
+    let mut it = raw.into_iter();
     if let Some(prog) = it.next() {
         out.push(prog);
     }
@@ -309,6 +414,8 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "qth" => M::ArgQth,
             "grid" => M::ArgGrid,
             "lang" => M::ArgLang,
+            "config" => M::ArgConfig,
+            "no_config" => M::ArgNoConfig,
             _ => return a,
         };
         a.help(t(m))
@@ -316,9 +423,10 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
 }
 
 fn localized_command() -> clap::Command {
-    let cmd = localize_run_args(Cli::command().about(t(M::About)));
-    cmd.mut_subcommand("gui", |s| localize_run_args(s.about(t(M::CmdGui))))
-        .mut_subcommand("decode", |s| localize_run_args(s.about(t(M::CmdDecode))))
+    // Later occurrences of an option override earlier ones (config file first).
+    let cmd = localize_run_args(Cli::command().about(t(M::About)).args_override_self(true));
+    cmd.mut_subcommand("gui", |s| localize_run_args(s.about(t(M::CmdGui)).args_override_self(true)))
+        .mut_subcommand("decode", |s| localize_run_args(s.about(t(M::CmdDecode)).args_override_self(true)))
         .mut_subcommand("gen", |s| {
             s.about(t(M::CmdGen)).mut_args(|a| {
                 let m = match a.get_id().as_str() {

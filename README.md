@@ -175,6 +175,28 @@ amixer -c 1 cset name='Auto Gain Control' off
 amixer -c 1 cset name='Mic Capture Volume' 18
 ```
 
+### Configuration file
+
+Settings you use every time can go into `~/.config/skimmer/skimmer.conf`
+(or the file named by `--config PATH` / `$SKIMMER_CONFIG`), one
+`key = value` per line, with the long option names as keys. Options given
+on the command line override the file; `--no-config` ignores it. An
+annotated example is in [`skimmer.conf.example`](skimmer.conf.example):
+
+```sh
+mkdir -p ~/.config/skimmer
+cp skimmer.conf.example ~/.config/skimmer/skimmer.conf
+```
+
+```ini
+mycall = SQ5TK
+op-name = Jan
+qth = Warszawa
+grid = KO02MF
+lang = pl
+source = audio
+```
+
 ### Terminal mode
 
 Terminal mode (no window): spots on stdout, DX cluster node on port 7300:

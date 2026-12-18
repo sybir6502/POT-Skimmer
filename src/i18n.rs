@@ -149,6 +149,10 @@ pub enum M {
     ArgOpName,
     ArgQth,
     ArgGrid,
+    ConfigError,
+    ConfigUnknown,
+    ArgConfig,
+    ArgNoConfig,
 }
 
 /// Order: en, pl, it, de, es, uk, hr.
@@ -788,6 +792,42 @@ fn table(m: M) -> [&'static str; 7] {
             "Localizador Maidenhead de 6 caracteres en el saludo telnet (requerido por el RBN Aggregator)",
             "6-символьний локатор Maidenhead у вітанні telnet (потрібен для RBN Aggregator)",
             "Maidenhead lokator od 6 znakova u telnet pozdravu (potreban za RBN Aggregator)",
+        ],
+        ConfigError => [
+            "configuration file {0}: {1}",
+            "plik konfiguracyjny {0}: {1}",
+            "file di configurazione {0}: {1}",
+            "Konfigurationsdatei {0}: {1}",
+            "archivo de configuración {0}: {1}",
+            "файл конфігурації {0}: {1}",
+            "konfiguracijska datoteka {0}: {1}",
+        ],
+        ConfigUnknown => [
+            "configuration file {0}: unknown option '{1}' ignored",
+            "plik konfiguracyjny {0}: nieznana opcja '{1}' pominięta",
+            "file di configurazione {0}: opzione sconosciuta '{1}' ignorata",
+            "Konfigurationsdatei {0}: unbekannte Option '{1}' ignoriert",
+            "archivo de configuración {0}: opción desconocida '{1}' ignorada",
+            "файл конфігурації {0}: невідомий параметр '{1}' пропущено",
+            "konfiguracijska datoteka {0}: nepoznata opcija '{1}' zanemarena",
+        ],
+        ArgConfig => [
+            "Configuration file (default ~/.config/skimmer/skimmer.conf)",
+            "Plik konfiguracyjny (domyślnie ~/.config/skimmer/skimmer.conf)",
+            "File di configurazione (predefinito ~/.config/skimmer/skimmer.conf)",
+            "Konfigurationsdatei (Standard ~/.config/skimmer/skimmer.conf)",
+            "Archivo de configuración (por defecto ~/.config/skimmer/skimmer.conf)",
+            "Файл конфігурації (типово ~/.config/skimmer/skimmer.conf)",
+            "Konfiguracijska datoteka (zadano ~/.config/skimmer/skimmer.conf)",
+        ],
+        ArgNoConfig => [
+            "Do not read the configuration file",
+            "Nie czytaj pliku konfiguracyjnego",
+            "Non leggere il file di configurazione",
+            "Konfigurationsdatei nicht lesen",
+            "No leer el archivo de configuración",
+            "Не читати файл конфігурації",
+            "Ne čitaj konfiguracijsku datoteku",
         ],
     }
 }
