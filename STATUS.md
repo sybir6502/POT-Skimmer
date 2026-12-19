@@ -116,6 +116,7 @@ z klasycznego dekodera.
 ## W toku
 
 * `RC_model_join_big.cwnn` do testu w terenie (Hermes Lite 2, porównanie z RBN).
+* Douczenie sieci (szerszy SNR, wolne tempo): plan w `train/DOUCZENIE.md`.
 
 ## Modele: nazwy i obieg
 
@@ -178,14 +179,51 @@ Fragment 29 min (`test30/`), klasyczny dekoder, `tools/rbn_eval.py`:
 Trafność = znaki, które RBN widział (≥2 skimmery); pokrycie = stacje
 potwierdzone przez ≥2 pobliskie skimmery RBN, które zgłosiliśmy.
 Przeoczone (`tools/missed.py`): ok. 19 kanałów z tekstem-śmieciami (6 z
-prędkością zawyżoną o >30%), 12 z prawie dobrym znakiem. Następnie:
-sprawdzić na całych 2 h, śledzenie prędkości, model `RC_`.
+prędkością zawyżoną o >30%), 12 z prawie dobrym znakiem.
+
+Śledzenie prędkości: długi znak przed zablokowaniem tempa jest kreską
+wolnej stacji, a nie zakłóceniem (`decoder.rs`, `commit_mark`). `bench`
+8–14 WPM: zgłoszone 28,6% → 36,1%, CER przy ≥ 20 dB 26,4% → 13,0%;
+14–40 WPM bez zmian. Na `test30`: 88% / 57% (82 ze 143).
+
+Całe 2 h (673 stacje potwierdzone, 452 w pobliżu):
+
+| wersja | znaków | nieznane RBN | trafność | pokrycie |
+|---|---|---|---|---|
+| przed zmianami (`398ee2d`) | 550 | 216 | 61% | 44% |
+| po zmianach (SCP, warianty, sklejone słowa, prędkość) | 376 | 66 | 82% | 44% |
+
+### Sieć na prawdziwym paśmie (`RC_model_join_big`, 2026-12-19)
+
+* **Silne sygnały:** sieć uczona do 20 dB, na paśmie stacje mają 25–60 dB
+  i sieć je psuła (`test6`: pokrycie 15% wobec 62% klasycznego; `bench`
+  25–45 dB: zgłoszone 9,2%, CER 59,6%). Poprawka: wejście sieci ściszane do
+  18 dB nad szumem (`NN_MAX_LEVEL_DB` w `analyzer.rs`): `bench` 25–45 dB
+  84,2% / CER 6,2%; `test6` 77% / 57%.
+* **Szybkość:** było 2,3× wolniej niż czas rzeczywisty (60 kHz, zawody,
+  i5-6300U). Teraz: tanh z aproksymacji Padé zamiast `f32::tanh` (40% czasu),
+  wersja AVX2 wybierana w czasie działania, pomijanie okien z samym szumem
+  (ok. 18%), pula wątków (wszystkie rdzenie, kolejność wyników zachowana,
+  najwyżej 2 okna w toku na kanał). Okno 4 s: 83 → 31 ms; `test6` (6 min):
+  828 → 170 s, czyli ok. 0,5 czasu rzeczywistego.
+* **Gubione znaki w środku znaku wywoławczego** (US1VM → U1VM, US1M): nie
+  przez granice okien (okno 4× dłuższe daje to samo) ani wagę kluczowania;
+  to błąd samej sieci. Opis w `train/DOUCZENIE.md`.
+* **Oba dekodery naraz** (z `--model`): spoty klasycznego jak dotąd, spot
+  z sieci tylko gdy klasyczny ma na tym kanale dokładnie to samo słowo.
+  `test6`:
+
+| | trafność | pokrycie |
+|---|---|---|
+| klasyczny | 87% | 62% |
+| sama sieć | 78% | 55% |
+| oba, potwierdzenie przez klasyczny | 84% | 68% |
 
 ## Zadania na przyszłość
 
-1. **Błędne spoty z sieci.** Po `--join` 3,3 na 100 stacji wobec 0,2
-   z klasycznego dekodera. Pomysł: wymagać potwierdzenia znaku (np. dwa
-   zgodne odczyty albo zgodność z klasycznym dekoderem) przed wysłaniem spotu.
+1. **Douczenie sieci:** wolne tempo, dane bliższe prawdziwemu pasmu; plan
+   w `train/DOUCZENIE.md`. (Błędne spoty z sieci: rozwiązane potwierdzaniem
+   przez klasyczny dekoder, zob. wyżej.)
 2. **Wybór i publikacja modelu.** Najlepszy model dołączyć do release
    i opisać w README, który plik `.cwnn` pobrać.
 3. **Release v0.1.0 na GitHub** z zipem dla Windows (wymaga `gh` albo ręcznie
@@ -198,6 +236,8 @@ sprawdzić na całych 2 h, śledzenie prędkości, model `RC_`.
    na GTX 1070 ok. 1 h. Odłożone na po teście w terenie.
 6. **Opóźnienie sieci:** dekodowanie krokami po ~4 s, tekst pojawia się
    kilka sekund później niż z klasycznego dekodera.
+   Sprawdzić też na żywo z HL2, czy pula wątków nadąża (na pliku 0,5 czasu
+   rzeczywistego).
 7. **Windows:** sprawdzić `--source rtlsdr` i `--source hackrf` z prawdziwym
    sprzętem. Audio z radia (WASAPI) i CAT (port COM) odłożone.
 8. **SDRplay RSP1:** nadal nie odbiera sygnałów na testowanym klonie (zob. README).

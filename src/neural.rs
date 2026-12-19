@@ -13,6 +13,10 @@
 use anyhow::{bail, Context, Result};
 use num_complex::Complex32;
 use std::path::Path;
+use crossbeam_channel::{Receiver, Sender};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 struct Block {
     d: usize,
@@ -67,9 +71,23 @@ impl Reader<'_> {
     }
 }
 
+#[inline(always)]
 fn gelu(x: f32) -> f32 {
     const K: f32 = 0.797_884_6; // sqrt(2/pi)
-    0.5 * x * (1.0 + (K * (x + 0.044_715 * x * x * x)).tanh())
+    0.5 * x * (1.0 + tanh_fast(K * (x + 0.044_715 * x * x * x)))
+}
+
+/// tanh by a [7/6] Padé approximant, clamped to ±1 where it reaches 1
+/// (|y| ≥ 4.97). Error below 1e-7 for |y| < 2 and below 1e-4 elsewhere.
+/// No branches or libm calls, so loops over it vectorize; `f32::tanh`
+/// took 40% of the network's time.
+#[inline(always)]
+fn tanh_fast(y: f32) -> f32 {
+    let y = y.clamp(-4.97, 4.97);
+    let y2 = y * y;
+    let p = y * (135_135.0 + y2 * (17_325.0 + y2 * (378.0 + y2)));
+    let q = 135_135.0 + y2 * (62_370.0 + y2 * (3_150.0 + y2 * 28.0));
+    (p / q).clamp(-1.0, 1.0)
 }
 
 #[cfg(test)]
@@ -78,8 +96,55 @@ pub fn out_len(t: usize) -> usize {
     t.div_ceil(2).div_ceil(2)
 }
 
+/// 1×1 convolution z [c][t] = w [c][c] · y [c][t] + b. Four output rows at
+/// a time, in column strips that stay in L1, so each input value loaded is
+/// used four times.
+#[inline(always)]
+fn pointwise(y: &[f32], z: &mut [f32], w: &[f32], b: &[f32], c: usize, t: usize) {
+    const STRIP: usize = 256;
+    let mut s0 = 0;
+    while s0 < t {
+        let n = STRIP.min(t - s0);
+        let mut o = 0;
+        while o + 4 <= c {
+            let mut acc = [[0.0f32; STRIP]; 4];
+            for (r, a) in acc.iter_mut().enumerate() {
+                a[..n].iter_mut().for_each(|v| *v = b[o + r]);
+            }
+            for i in 0..c {
+                let src = &y[i * t + s0..][..n];
+                let (w0, w1, w2, w3) = (w[o * c + i], w[(o + 1) * c + i], w[(o + 2) * c + i], w[(o + 3) * c + i]);
+                let [a0, a1, a2, a3] = &mut acc;
+                for k in 0..n {
+                    let s = src[k];
+                    a0[k] += w0 * s;
+                    a1[k] += w1 * s;
+                    a2[k] += w2 * s;
+                    a3[k] += w3 * s;
+                }
+            }
+            for (r, a) in acc.iter().enumerate() {
+                z[(o + r) * t + s0..][..n].copy_from_slice(&a[..n]);
+            }
+            o += 4;
+        }
+        for o in o..c {
+            let row = &mut z[o * t + s0..][..n];
+            row.iter_mut().for_each(|v| *v = b[o]);
+            for i in 0..c {
+                let wv = w[o * c + i];
+                for (r, s) in row.iter_mut().zip(&y[i * t + s0..][..n]) {
+                    *r += wv * s;
+                }
+            }
+        }
+        s0 += n;
+    }
+}
+
 /// Strided convolution, channels-major: x [cin][t_in] -> [cout][t_out].
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn conv(x: &[f32], cin: usize, t_in: usize, w: &[f32], b: &[f32], cout: usize, k: usize, stride: usize, pad: usize) -> (Vec<f32>, usize) {
     let t_out = (t_in + 2 * pad - k) / stride + 1;
     // shifted, strided copies of the input, one per tap, so the inner loop is contiguous
@@ -187,6 +252,24 @@ impl Model {
 
     /// Logits, one row of `classes()` values per output frame.
     pub fn forward(&self, x: &[[f32; 6]]) -> Vec<Vec<f32>> {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: the CPU supports AVX2 (checked above).
+            return unsafe { self.forward_avx2(x) };
+        }
+        self.forward_impl(x)
+    }
+
+    /// `forward_impl` compiled for AVX2 (8 floats per instruction instead
+    /// of 4); `conv` and `gelu` are inlined into it, so they get it too.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    unsafe fn forward_avx2(&self, x: &[[f32; 6]]) -> Vec<Vec<f32>> {
+        self.forward_impl(x)
+    }
+
+    #[inline(always)]
+    fn forward_impl(&self, x: &[[f32; 6]]) -> Vec<Vec<f32>> {
         let t = x.len();
         if t == 0 {
             return Vec::new();
@@ -232,16 +315,7 @@ impl Model {
                 dst.iter_mut().for_each(|v| *v = gelu(*v));
             }
             // pointwise
-            for o in 0..c {
-                let row = &mut z[o * t2..][..t2];
-                row.iter_mut().for_each(|v| *v = blk.pw_b[o]);
-                for i in 0..c {
-                    let wv = blk.pw[o * c + i];
-                    for (r, s) in row.iter_mut().zip(&y[i * t2..][..t2]) {
-                        *r += wv * s;
-                    }
-                }
-            }
+            pointwise(&y, &mut z, &blk.pw, &blk.pw_b, c, t2);
             for (hv, zv) in h.iter_mut().zip(&z) {
                 *hv += gelu(*zv);
             }
@@ -287,13 +361,70 @@ fn ctc_greedy(m: &Model, logits: &[Vec<f32>], prev: &mut usize, out: &mut String
 const HOP: usize = 1536; // about 4 s
 const CTX: usize = 576; // about 1.5 s
 
-/// Decodes one channel as frames arrive, in steps of about 4 s.
+pub static STEPS_RUN: AtomicUsize = AtomicUsize::new(0);
+pub static STEPS_SKIPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// True if the window holds more frames clearly above the noise (6 dB in
+/// any of the three bins) than noise alone would give. Inputs are divided
+/// by the noise amplitude, so noise power is about 1 and exceeds 4 in
+/// about 5% of frames (three bins); a keyed signal of a few dB adds
+/// hundreds of such frames per second.
+fn has_signal(win: &[[f32; 6]]) -> bool {
+    let hi = win
+        .iter()
+        .filter(|f| (0..3).any(|b| f[2 * b] * f[2 * b] + f[2 * b + 1] * f[2 * b + 1] > 4.0))
+        .count() as f32;
+    let expect = 0.055 * win.len() as f32;
+    hi > expect + 4.0 * expect.sqrt() + 20.0
+}
+
+/// A window for the worker pool and where to send its logits.
+struct Job {
+    m: Arc<Model>,
+    win: Vec<[f32; 6]>,
+    reply: Sender<Vec<Vec<f32>>>,
+}
+
+/// Worker threads shared by all channels (one per CPU thread), so the
+/// network runs on every core while the analyzer thread goes on.
+fn pool() -> &'static Sender<Job> {
+    static POOL: OnceLock<Sender<Job>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = crossbeam_channel::unbounded::<Job>();
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+        for i in 0..n {
+            let rx = rx.clone();
+            std::thread::Builder::new()
+                .name(format!("nn-{i}"))
+                .spawn(move || {
+                    for job in rx {
+                        let _ = job.reply.send(job.m.forward(&job.win));
+                    }
+                })
+                .expect("spawn neural worker");
+        }
+        tx
+    })
+}
+
+/// A decoding step submitted but not yet turned into text, in order.
+enum Pending {
+    /// Noise only: no network run, ends a word.
+    Quiet,
+    /// Output frames `first..last` of the logits that `rx` will deliver.
+    Running { first: usize, last: usize, rx: Receiver<Vec<Vec<f32>>> },
+}
+
+/// Decodes one channel as frames arrive, in steps of about 4 s. The network
+/// runs in the worker pool; text appears when its result is collected (a
+/// fraction of a second later), always in order.
 pub struct Stream {
     frames: Vec<[f32; 6]>,
     /// Absolute index of `frames[0]`.
     base: usize,
-    /// Next input frame whose output has not been decoded (multiple of 4).
+    /// Next input frame whose output has not been submitted (multiple of 4).
     next: usize,
+    pending: VecDeque<Pending>,
     prev: usize,
     new_text: String,
     /// Decoded text (bounded).
@@ -301,39 +432,106 @@ pub struct Stream {
 }
 
 const MAX_TEXT: usize = 4000;
+/// Steps a channel may have in the pool. When the network is slower than
+/// the input (decoding a file), the analyzer waits instead of queueing
+/// without bound.
+const MAX_PENDING: usize = 2;
 
 impl Stream {
     pub fn new() -> Self {
-        Stream { frames: Vec::new(), base: 0, next: 0, prev: 0, new_text: String::new(), text: String::new() }
+        Stream {
+            frames: Vec::new(),
+            base: 0,
+            next: 0,
+            pending: VecDeque::new(),
+            prev: 0,
+            new_text: String::new(),
+            text: String::new(),
+        }
     }
 
     /// Adds one frame: bins `b-1, b, b+1` divided by the noise amplitude.
-    pub fn push(&mut self, m: &Model, v: [Complex32; 3]) {
+    pub fn push(&mut self, m: &Arc<Model>, v: [Complex32; 3]) {
         self.frames.push([v[0].re, v[0].im, v[1].re, v[1].im, v[2].re, v[2].im]);
         if self.base + self.frames.len() >= self.next + HOP + CTX {
-            self.step(m, self.next + HOP);
+            self.submit(m, self.next + HOP);
         }
+        self.collect(m, MAX_PENDING);
     }
 
-    /// Decodes everything received so far.
-    pub fn finish(&mut self, m: &Model) {
+    /// Decodes everything received so far and waits for it.
+    pub fn finish(&mut self, m: &Arc<Model>) {
         let end = (self.base + self.frames.len()).div_ceil(m.decim) * m.decim;
         if end > self.next {
-            self.step(m, end);
+            self.submit(m, end);
+        }
+        self.collect(m, 0);
+    }
+
+    /// Waits for the steps already submitted (before the channel goes away).
+    pub fn flush(&mut self, m: &Model) {
+        self.collect(m, 0);
+    }
+
+    /// Queue the output for input frames `next..until`.
+    fn submit(&mut self, m: &Arc<Model>, until: usize) {
+        let ws = self.next.saturating_sub(CTX).max(self.base);
+        let we = (until + CTX).min(self.base + self.frames.len());
+        let win = &self.frames[ws - self.base..we - self.base];
+        if has_signal(win) {
+            STEPS_RUN.fetch_add(1, Ordering::Relaxed);
+            let (reply, rx) = crossbeam_channel::bounded(1);
+            let job = Job { m: m.clone(), win: win.to_vec(), reply };
+            let first = (self.next - ws) / m.decim;
+            let last = (until - ws) / m.decim;
+            if pool().send(job).is_ok() {
+                self.pending.push_back(Pending::Running { first, last, rx });
+            }
+        } else {
+            // Noise only: the network would output blanks. Skipping it
+            // saves the work on channels that went quiet.
+            STEPS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            self.pending.push_back(Pending::Quiet);
+        }
+        self.next = until;
+        let keep_from = self.next.saturating_sub(CTX).max(self.base);
+        self.frames.drain(..keep_from - self.base);
+        self.base = keep_from;
+    }
+
+    /// Turn finished steps into text, in order, waiting while more than
+    /// `max_left` are pending.
+    fn collect(&mut self, m: &Model, max_left: usize) {
+        while let Some(p) = self.pending.front() {
+            let wait = self.pending.len() > max_left;
+            let mut text = String::new();
+            match p {
+                Pending::Quiet => {
+                    self.prev = 0;
+                    text.push(' ');
+                }
+                Pending::Running { first, last, rx } => {
+                    let logits = if wait { rx.recv().ok() } else {
+                        match rx.try_recv() {
+                            Ok(l) => Some(l),
+                            Err(crossbeam_channel::TryRecvError::Empty) => return,
+                            Err(_) => None,
+                        }
+                    };
+                    if let Some(logits) = logits {
+                        let last = (*last).min(logits.len());
+                        if *first < last {
+                            ctc_greedy(m, &logits[*first..last], &mut self.prev, &mut text);
+                        }
+                    }
+                }
+            }
+            self.pending.pop_front();
+            self.append(&text);
         }
     }
 
-    /// Decode the output for input frames `next..until`.
-    fn step(&mut self, m: &Model, until: usize) {
-        let ws = self.next.saturating_sub(CTX).max(self.base);
-        let we = (until + CTX).min(self.base + self.frames.len());
-        let logits = m.forward(&self.frames[ws - self.base..we - self.base]);
-        let first = (self.next - ws) / m.decim;
-        let last = ((until - ws) / m.decim).min(logits.len());
-        let mut text = String::new();
-        if first < last {
-            ctc_greedy(m, &logits[first..last], &mut self.prev, &mut text);
-        }
+    fn append(&mut self, text: &str) {
         for ch in text.chars() {
             if ch == ' ' && (self.text.is_empty() || self.text.ends_with(' ')) {
                 continue;
@@ -348,10 +546,6 @@ impl Stream {
             }
             self.text.drain(..cut);
         }
-        self.next = until;
-        let keep_from = self.next.saturating_sub(CTX).max(self.base);
-        self.frames.drain(..keep_from - self.base);
-        self.base = keep_from;
     }
 
     pub fn take_new(&mut self) -> String {
@@ -372,6 +566,22 @@ mod tests {
     }
 
     #[test]
+    fn pointwise_matches_definition() {
+        let (c, t) = (6, 300);
+        let y: Vec<f32> = (0..c * t).map(|i| ((i * 37) % 11) as f32 - 5.0).collect();
+        let w: Vec<f32> = (0..c * c).map(|i| ((i * 13) % 7) as f32 * 0.25 - 0.5).collect();
+        let b: Vec<f32> = (0..c).map(|i| i as f32).collect();
+        let mut z = vec![0.0; c * t];
+        pointwise(&y, &mut z, &w, &b, c, t);
+        for o in 0..c {
+            for k in 0..t {
+                let want: f32 = b[o] + (0..c).map(|i| w[o * c + i] * y[i * t + k]).sum::<f32>();
+                assert!((z[o * t + k] - want).abs() < 1e-4, "o={o} k={k}");
+            }
+        }
+    }
+
+    #[test]
     fn conv_matches_definition() {
         // 1 input channel, 1 output, k = 3, stride 2, pad 1
         let x = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -381,3 +591,4 @@ mod tests {
         assert_eq!(y, vec![0.5 + 10.0 + 200.0, 0.5 + 2.0 + 30.0 + 400.0, 0.5 + 4.0 + 50.0]);
     }
 }
+

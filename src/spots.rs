@@ -222,6 +222,22 @@ impl CallTracker {
         out.push(Candidate { call, cq });
     }
 
+    /// True if `call` was spotted less than `respot` frames ago.
+    pub fn recently_spotted(&self, call: &str, frame: u64, respot: u64) -> bool {
+        self.spotted.get(call).is_some_and(|&last| frame.saturating_sub(last) < respot)
+    }
+
+    /// Record a spot of `call` made elsewhere (by the other decoder).
+    pub fn mark_spotted(&mut self, call: &str, frame: u64) {
+        self.spotted.insert(call.to_string(), frame);
+    }
+
+    /// Undo a candidate that was not spotted after all, so that a later
+    /// reading can qualify again.
+    pub fn forget_spot(&mut self, call: &str) {
+        self.spotted.remove(call);
+    }
+
     /// Most recently confirmed callsign on this channel.
     pub fn best_call(&self) -> Option<&str> {
         self.spotted

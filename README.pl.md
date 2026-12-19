@@ -456,8 +456,15 @@ całych przykładach CTC tylko zgaduje częste słowa. `--join` dodaje pary nada
 z długą przerwą między nimi, żeby przerwa była dekodowana jako spacja. Na kartach
 GTX 10xx dodaj `--no-amp`, a przy 8 GB pamięci karty `--batch-frames 600000`.
 
-Z opcją `--model` tekst każdego kanału dekoduje sieć zamiast klasycznego
-dekodera (ten nadal szacuje prędkość i SNR). Oba dekodery porównuje się na tych
+Z opcją `--model` na każdym kanale działa sieć obok klasycznego dekodera;
+kanał pokazuje tekst z sieci. Znaki odczytane przez dekoder klasyczny są
+zgłaszane jak dotąd. Znak odczytany przez sieć jest zgłaszany tylko wtedy, gdy
+dekoder klasyczny odczytał na tym kanale dokładnie to samo słowo: na nagraniu
+z zawodów udział znalezionych stacji z RBN wzrósł z 62% do 68%, a precyzja
+została prawie taka jak klasycznego (84% wobec 87%). Sieć liczy się na
+wszystkich rdzeniach; na 2-rdzeniowym laptopie pasmo 60 kHz w zawodach zajmuje
+ok. połowy czasu rzeczywistego. Silne sygnały są ściszane do 18 dB nad szumem,
+zanim trafią do sieci (uczonej do 20 dB). Oba dekodery porównuje się na tych
 samych stacjach przez `skimmer bench`:
 
 ```sh

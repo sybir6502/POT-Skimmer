@@ -88,7 +88,7 @@ def main():
         words = set(re.findall(r"[A-Z0-9/]{3,}", text))
         if not cs:
             cat = "no channel"
-        elif call in words or call in text.replace(" ", ""):
+        elif call in words:
             cat = "in text"
         elif any(edits(call, w) <= 2 for w in words if abs(len(w) - len(call)) <= 2):
             cat = "close"

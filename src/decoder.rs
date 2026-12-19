@@ -114,6 +114,11 @@ impl CwDecoder {
         1.2 * self.fr / self.dot
     }
 
+    /// Current signal level above the noise (dB), as used by the slicer.
+    pub fn level_db(&self) -> f32 {
+        (self.sig_db - self.noise_db).max(0.0)
+    }
+
     /// Signal-to-noise ratio at the time of the last decoded element.
     pub fn snr_db(&self) -> f32 {
         self.snr_latched
@@ -293,11 +298,14 @@ impl CwDecoder {
         if len < min_mark {
             return; // noise spike
         }
-        if len > 5.0 * self.dot {
+        if len > 5.0 * self.dot && (self.locked || len > 3.5 * self.max_dot()) {
             // far too long for a dash: merged elements or a carrier
             self.code.clear();
             return;
         }
+        // Not locked yet: a long mark is most likely a dash of a slower
+        // station than the current estimate (it starts at 20 WPM), so it is
+        // kept and pulls the speed down instead of being thrown away.
         let is_dash = len > 2.0 * self.dot;
         self.code.push(if is_dash { '-' } else { '.' });
         if self.code.len() > 9 {

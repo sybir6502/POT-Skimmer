@@ -2,7 +2,7 @@
 
 use crate::decoder::CwDecoder;
 use crate::neural;
-use crate::spots::{CallTracker, Spot};
+use crate::spots::{CallTracker, Candidate, Spot};
 use num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Target analysis bin width in Hz (also the effective CW filter bandwidth).
 pub const BIN_HZ: f64 = 48.0;
+/// Strongest channel level (dB above noise) fed to the neural decoder as is.
+const NN_MAX_LEVEL_DB: f32 = 18.0;
 const MAX_CHANNELS: usize = 250;
 const DETECT_DB: f32 = 8.0;
 const ACTIVATE_SCORE: f32 = 0.08;
@@ -34,11 +36,36 @@ struct Channel {
     id: u64,
     bin: usize,
     dec: CwDecoder,
-    /// Neural decoder; when present it supplies the text, `dec` still
-    /// estimates speed and SNR.
+    /// Neural decoder, running alongside `dec`; its text is shown, and its
+    /// callsigns are spotted when the classic text confirms them.
     nn: Option<neural::Stream>,
+    /// Callsigns from the classic decoder's text.
     calls: CallTracker,
+    /// Callsigns from the neural decoder's text.
+    nn_calls: CallTracker,
     idle: u64,
+}
+
+impl Channel {
+    /// Feeds neural text. A callsign the network qualifies is spotted only
+    /// if the classic decoder read exactly the same word on this channel
+    /// and has not spotted it itself: on the 2026-12-19 contest recording
+    /// this kept nearly all of the network's extra stations and dropped
+    /// most of its misreads (spots of one decoder alone: 62% / 55% of RBN's
+    /// stations, both with this check: 69%, at nearly the classic precision).
+    fn feed_nn(&mut self, txt: &str, frame: u64, respot: u64) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for c in self.nn_calls.feed(txt, frame, respot) {
+            let confirmed = self.dec.text.split(' ').any(|w| w == c.call);
+            if confirmed && !self.calls.recently_spotted(&c.call, frame, respot) {
+                self.calls.mark_spotted(&c.call, frame);
+                out.push(c);
+            } else if !confirmed {
+                self.nn_calls.forget_spot(&c.call);
+            }
+        }
+        out
+    }
 }
 
 /// Raw per-frame values of three neighbouring bins, for training data.
@@ -173,7 +200,15 @@ impl Analyzer {
     /// Bins `b-1, b, b+1` divided by the noise amplitude of `b` (the neural
     /// decoder's input, also written by `skimmer dataset`).
     fn nn_input(&self, b: usize) -> [Complex32; 3] {
-        let a = 1.0 / self.noise_lin[b].sqrt();
+        self.nn_input_capped(b, f32::INFINITY)
+    }
+
+    /// As `nn_input`, but a channel louder than `NN_MAX_LEVEL_DB` (by the
+    /// decoder's level `level_db`) is scaled down to that level: the network
+    /// was trained on signals up to about 20 dB and misreads stronger ones.
+    fn nn_input_capped(&self, b: usize, level_db: f32) -> [Complex32; 3] {
+        let over = (level_db - NN_MAX_LEVEL_DB).max(0.0);
+        let a = 10f32.powf(-over / 20.0) / self.noise_lin[b].sqrt();
         [self.bin_value(b - 1) * a, self.bin_value(b) * a, self.bin_value(b + 1) * a]
     }
 
@@ -269,25 +304,39 @@ impl Analyzer {
         while i < self.channels.len() {
             let bin = self.channels[i].bin;
             let z = self.bin_value(bin);
-            let nn_in = self.neural.is_some().then(|| self.nn_input(bin));
+            let level = self.channels[i].dec.level_db();
+            let nn_in = self.neural.is_some().then(|| self.nn_input_capped(bin, level));
             let ch = &mut self.channels[i];
-            ch.dec.process(z, self.noise_lin[ch.bin]);
-            let mut txt = ch.dec.take_new();
-            if let (Some(st), Some(m), Some(v)) = (ch.nn.as_mut(), self.neural.as_deref(), nn_in) {
-                st.push(m, v);
-                txt = st.take_new();
-            }
-            if !txt.is_empty() {
-                for c in ch.calls.feed(&txt, self.frame, respot) {
-                    new_spots.push((ch.bin, c, ch.dec.snr_db(), ch.dec.wpm()));
-                }
-            }
             if self.score[ch.bin] < IDLE_SCORE {
                 ch.idle += 1;
             } else {
                 ch.idle = 0;
             }
-            if ch.idle as f32 > IDLE_SECONDS * self.fr {
+            let retire = ch.idle as f32 > IDLE_SECONDS * self.fr;
+            ch.dec.process(z, self.noise_lin[ch.bin]);
+            let txt = ch.dec.take_new();
+            let mut cands = Vec::new();
+            if !txt.is_empty() {
+                cands = ch.calls.feed(&txt, self.frame, respot);
+                for c in &cands {
+                    // The network's tracker need not spot it again.
+                    ch.nn_calls.mark_spotted(&c.call, self.frame);
+                }
+            }
+            if let (Some(st), Some(m), Some(v)) = (ch.nn.as_mut(), self.neural.as_ref(), nn_in) {
+                st.push(m, v);
+                if retire {
+                    st.flush(m);
+                }
+                let t = st.take_new();
+                if !t.is_empty() {
+                    cands.extend(ch.feed_nn(&t, self.frame, respot));
+                }
+            }
+            for c in cands {
+                new_spots.push((ch.bin, c, ch.dec.snr_db(), ch.dec.wpm()));
+            }
+            if retire {
                 let c = self.channels.swap_remove(i);
                 if self.keep_retired {
                     let v = self.view(&c);
@@ -297,10 +346,18 @@ impl Analyzer {
                 i += 1;
             }
         }
-        let now = match self.start_unix {
+        self.push_spots(new_spots);
+    }
+
+    fn now_unix(&self) -> u64 {
+        match self.start_unix {
             Some(t0) => (t0 + self.consumed as f64 / self.fs) as u64,
             None => SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
-        };
+        }
+    }
+
+    fn push_spots(&mut self, new_spots: Vec<(usize, Candidate, f32, f32)>) {
+        let now = self.now_unix();
         for (bin, c, snr, wpm) in new_spots {
             let freq_hz = self.refined_freq(bin);
             self.spots_out.push(Spot {
@@ -350,7 +407,19 @@ impl Analyzer {
     fn detect(&mut self) {
         // Drop channels that turned out to be leakage of a stronger neighbour.
         let chans = std::mem::take(&mut self.channels);
-        let (keep, gone): (Vec<_>, Vec<_>) = chans.into_iter().partition(|c| !self.dominated(c.bin));
+        let (keep, mut gone): (Vec<_>, Vec<_>) = chans.into_iter().partition(|c| !self.dominated(c.bin));
+        // Text the network has not delivered yet still counts.
+        let mut new_spots = Vec::new();
+        for c in gone.iter_mut() {
+            if let (Some(st), Some(m)) = (c.nn.as_mut(), self.neural.as_ref()) {
+                st.flush(m);
+                let t = st.take_new();
+                for call in c.feed_nn(&t, self.frame, (self.fr * 600.0) as u64) {
+                    new_spots.push((c.bin, call, c.dec.snr_db(), c.dec.wpm()));
+                }
+            }
+        }
+        self.push_spots(new_spots);
         if self.keep_retired {
             for c in &gone {
                 let v = self.view(c);
@@ -394,6 +463,7 @@ impl Analyzer {
                 },
                 nn: self.neural.as_ref().map(|_| neural::Stream::new()),
                 calls: CallTracker::default(),
+                nn_calls: CallTracker::default(),
                 idle: 0,
             });
             self.next_id += 1;
@@ -453,12 +523,21 @@ impl Analyzer {
             }
         }
         for ch in self.channels.iter_mut() {
-            let mut t = ch.dec.take_new();
-            if let (Some(st), Some(m)) = (ch.nn.as_mut(), self.neural.as_deref()) {
-                st.finish(m);
-                t = st.take_new();
-            }
+            let t = ch.dec.take_new();
             let _ = ch.calls.feed(&t, self.frame, u64::MAX);
+            if let (Some(st), Some(m)) = (ch.nn.as_mut(), self.neural.as_ref()) {
+                st.finish(m);
+                let t = st.take_new();
+                let _ = ch.feed_nn(&t, self.frame, u64::MAX);
+            }
+        }
+        if self.neural.is_some() && std::env::var_os("SKIMMER_NN_STATS").is_some() {
+            use std::sync::atomic::Ordering::Relaxed;
+            eprintln!(
+                "nn steps: run {}, skipped {}",
+                neural::STEPS_RUN.load(Relaxed),
+                neural::STEPS_SKIPPED.load(Relaxed)
+            );
         }
     }
 }

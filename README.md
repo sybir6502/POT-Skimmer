@@ -432,9 +432,16 @@ pairs of transmissions with a long pause between them, so the pause is decoded
 as a space. On GTX 10xx cards add `--no-amp`; with 8 GB of GPU memory add
 `--batch-frames 600000`.
 
-With `--model` the network decodes the text of every channel instead of the
-classic decoder (which still estimates speed and SNR). Compare both on the
-same stations with `skimmer bench`:
+With `--model` the network runs alongside the classic decoder on every
+channel; the channel shows the network's text. Callsigns read by the classic
+decoder are spotted as before. A callsign read by the network is spotted only
+if the classic decoder read exactly the same word on that channel: on a
+contest recording this raised the share of RBN stations found from 62% to 68%
+while keeping nearly all of the classic decoder's precision (84% vs 87%).
+The network runs on all CPU cores; on a 2-core laptop a 60 kHz contest band
+takes about half of real time. Strong signals are scaled down to 18 dB above
+the noise before they reach the network, which was trained up to 20 dB.
+Compare both decoders on the same stations with `skimmer bench`:
 
 ```sh
 skimmer --model model.cwnn
