@@ -7,9 +7,18 @@ convolutional network (stride 4, dilated depthwise-separable blocks, about
 1.3 s of context on each side). The result is written as a `.cwnn` weight
 file that `skimmer --model FILE` loads (also `skimmer bench --model FILE`).
 
-    python train_cw.py --data data --out model.cwnn
-    python train_cw.py --data data1 data2 --epochs 40 --out model.cwnn
-    python train_cw.py --data data --out model.cwnn --resume   # continue
+    python train_cw.py --data data --out model.cwnn --chunk-words 3 --join
+    python train_cw.py --data data1 data2 --epochs 60 --chunk-words 3 --join --out model.cwnn
+    python train_cw.py --data data --out model.cwnn --chunk-words 3 --join --resume   # continue
+
+Use --chunk-words: on whole examples (6-40 s, 20+ characters) CTC stays on a
+plateau where it only guesses frequent words (CER about 0.73 even at 20 dB);
+on pieces of 1-3 words it learns to read the code. --join adds pairs of
+transmissions with a long pause between them, labelled with a space, so the
+network does not glue the last word of one transmission to the next.
+
+On cards without fast fp16 (GTX 10xx) add --no-amp; with 8 GB of memory use
+--batch-frames 600000 (500000 for --channels 128).
 
 Needs PyTorch (with CUDA for a GPU) and NumPy.
 """
@@ -100,9 +109,48 @@ def out_len(t):
 # ---------------------------------------------------------------- data
 
 
+MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....", "I": "..",
+    "J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.",
+    "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--", "Z": "--..",
+    "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-", "5": ".....", "6": "-....",
+    "7": "--...", "8": "---..", "9": "----.", "/": "-..-.", "?": "..--..",
+}
+
+
+def word_chunks(keys, text, max_words, rng):
+    """Cut one example into pieces of 1..max_words words.
+
+    Word boundaries come from the key track: the number of key-down runs of
+    each word is known from its Morse code, and the cut goes in the middle of
+    the gap between two words. Returns [(start, frames, text)] relative to the
+    example, or None when the key track does not match the text.
+    """
+    words = text.split()
+    k = np.asarray(keys, dtype=np.int8)
+    d = np.diff(np.concatenate(([0], k, [0])))
+    st, en = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
+    counts = [sum(len(MORSE[c]) for c in w) for w in words]
+    if sum(counts) != len(st) or len(words) < 2:
+        return None
+    first = np.cumsum([0] + counts)  # first run of each word
+    cuts = [0]
+    i = 0
+    groups = []
+    while i < len(words):
+        g = rng.randint(1, max_words)
+        groups.append(words[i:i + g])
+        i += g
+        if i < len(words):
+            cuts.append((int(en[first[i] - 1]) + int(st[first[i]])) // 2)
+    cuts.append(len(k))
+    return [(cuts[j], cuts[j + 1] - cuts[j], " ".join(g)) for j, g in enumerate(groups)]
+
+
 class Data:
-    def __init__(self, dirs, max_frames):
-        self.items = []  # (dir index, first frame, frames, text, meta)
+    def __init__(self, dirs, max_frames, min_snr=None, chunk_words=0):
+        self.items = []  # (dir index, first frame, frames, text, meta); joined: (None, (a, gap, b), ...)
+        self.firsts, self.lasts = [], []  # items that start / end a transmission
         self.feat = []
         self.keys = []
         skipped = 0
@@ -114,10 +162,29 @@ class Data:
                 for line in f:
                     e = json.loads(line)
                     text = e["text"]
-                    if e["frames"] > max_frames or not text or any(c not in VOCAB for c in text):
+                    if min_snr is not None and e.get("snr_db", float("inf")) < min_snr:
+                        continue
+                    if not text or any(c not in VOCAB for c in text):
+                        skipped += 1
+                        continue
+                    if chunk_words:
+                        rng = random.Random(e["id"])
+                        parts = word_chunks(self.keys[di][e["frame"]:e["frame"] + e["frames"]], text, chunk_words, rng)
+                        if parts is not None:
+                            for s0, n, t in parts:
+                                if n <= max_frames:
+                                    self.items.append((di, e["frame"] + s0, n, t, e))
+                                    if s0 == 0:
+                                        self.firsts.append(len(self.items) - 1)
+                                    if s0 + n == e["frames"]:
+                                        self.lasts.append(len(self.items) - 1)
+                            continue
+                    if e["frames"] > max_frames:
                         skipped += 1
                         continue
                     self.items.append((di, e["frame"], e["frames"], text, e))
+                    self.firsts.append(len(self.items) - 1)
+                    self.lasts.append(len(self.items) - 1)
         if skipped:
             print(f"skipped {skipped} examples (too long or unknown characters)")
 
@@ -125,6 +192,53 @@ class Data:
         val = [i for i, it in enumerate(self.items) if it[4]["id"] % every == 0]
         train = [i for i, it in enumerate(self.items) if it[4]["id"] % every != 0]
         return train, val
+
+    def add_joins(self, idx, max_frames, seed):
+        """Two transmissions separated by a long pause, labelled with a space.
+
+        Each example holds one transmission, so without these the network
+        never learns that a pause between transmissions is a word boundary
+        ("... K CQ CQ" came out as "KCQ CQ", gluing callsigns to the next word).
+        The end of one transmission is followed by 0.5..3 s of generated
+        noise (plus the silence both examples already have) and the start of
+        another, both from `idx`. Returns the indices of the new items.
+        """
+        rng = random.Random(seed)
+        sel = set(idx)
+        lasts = [i for i in self.lasts if i in sel]
+        firsts = [i for i in self.firsts if i in sel]
+        new = []
+        for a in lasts:
+            b = firsts[rng.randrange(len(firsts))]
+            ia, ib = self.items[a], self.items[b]
+            if ia[4]["id"] == ib[4]["id"]:
+                continue
+            gap = int(rng.uniform(0.5, 3.0) * 385)
+            n = ia[2] + gap + ib[2]
+            if n > max_frames:
+                continue
+            self.items.append((None, (a, gap, b), n, ia[3] + " " + ib[3], ia[4]))
+            new.append(len(self.items) - 1)
+        return new
+
+    def frames(self, i, augment):
+        """Features (6, n) and key flags (n,) of item i."""
+        di, f0, n, _, _ = self.items[i]
+        if di is None:
+            a, gap, b = f0
+            fa, ka = self.frames(a, augment)
+            fb, kb = self.frames(b, augment)
+            noise = np.random.standard_normal((6, gap)).astype(np.float32) * 0.707
+            return np.concatenate([fa, noise, fb], axis=1), np.concatenate([ka, np.zeros(gap, np.float32), kb])
+        f = np.asarray(self.feat[di][f0:f0 + n], dtype=np.float32).T
+        if augment:
+            # random carrier phase: rotate all three bins together
+            a = random.uniform(0, 2 * math.pi)
+            c, s = math.cos(a), math.sin(a)
+            re, im = f[0::2].copy(), f[1::2].copy()
+            f[0::2] = re * c - im * s
+            f[1::2] = re * s + im * c
+        return f, np.asarray(self.keys[di][f0:f0 + n], dtype=np.float32)
 
     def batches(self, idx, batch_frames, shuffle):
         idx = sorted(idx, key=lambda i: self.items[i][2])
@@ -149,17 +263,10 @@ class Data:
         k = np.zeros((len(batch), t), dtype=np.float32)
         lens, targets, tlens, texts = [], [], [], []
         for j, i in enumerate(batch):
-            di, f0, n, text, _ = self.items[i]
-            f = np.asarray(self.feat[di][f0:f0 + n], dtype=np.float32).T
-            if augment:
-                # random carrier phase: rotate all three bins together
-                a = random.uniform(0, 2 * math.pi)
-                c, s = math.cos(a), math.sin(a)
-                re, im = f[0::2].copy(), f[1::2].copy()
-                f[0::2] = re * c - im * s
-                f[1::2] = re * s + im * c
+            _, _, n, text, _ = self.items[i]
+            f, kk = self.frames(i, augment)
             x[j, :, :n] = f
-            k[j, :n] = self.keys[di][f0:f0 + n]
+            k[j, :n] = kk
             lens.append(n)
             ids = [VOCAB.index(ch) + 1 for ch in text]
             targets.extend(ids)
@@ -284,6 +391,7 @@ def main():
     ap.add_argument("--out", default="model.cwnn", help="output weight file")
     ap.add_argument("--epochs", type=int, default=30)
     ap.add_argument("--channels", type=int, default=96, help="network width")
+    ap.add_argument("--dilations", default="1,2,4,8,16,1,2,4,8,16", help="comma-separated dilations, one block each (longer = more context)")
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--batch-frames", type=int, default=0, help="input frames per batch (default: 1.5M on GPU, 100k on CPU)")
     ap.add_argument("--max-seconds", type=float, default=40.0, help="skip longer examples")
@@ -292,6 +400,11 @@ def main():
     ap.add_argument("--resume", action="store_true", help="continue from the checkpoint next to --out")
     ap.add_argument("--device", default="auto", help="cuda, cpu or auto")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--chunk-words", type=int, default=0, help="cut examples into pieces of 1..N words (CTC learns far faster on short pieces)")
+    ap.add_argument("--join", action="store_true", help="add pairs of transmissions separated by a long pause (teaches the space between them)")
+    ap.add_argument("--min-snr", type=float, default=None, help="use only examples with at least this SNR in dB (curriculum: start clean)")
+    ap.add_argument("--init", default=None, help="start from the weights in this checkpoint (fresh optimizer and schedule)")
+    ap.add_argument("--no-amp", action="store_true", help="train in fp32 on GPU (faster on cards without fast fp16, e.g. GTX 10xx)")
     args = ap.parse_args()
 
     random.seed(args.seed)
@@ -305,17 +418,24 @@ def main():
         print("CPU (no CUDA): fine for a quick test, slow for real training")
     batch_frames = args.batch_frames or (1_500_000 if device.type == "cuda" else 100_000)
 
-    data = Data(args.data, int(args.max_seconds * 391))
+    data = Data(args.data, int(args.max_seconds * 391), args.min_snr, args.chunk_words)
     train, val = data.split(args.val_every)
+    if args.join:
+        max_frames = int(args.max_seconds * 391)
+        train += data.add_joins(train, max_frames, args.seed)
+        val += data.add_joins(val, max_frames, args.seed + 1)
     print(f"examples: {len(train)} training, {len(val)} validation")
 
-    model = CwNet(args.channels).to(device)
+    model = CwNet(args.channels, tuple(int(v) for v in args.dilations.split(","))).to(device)
+    if args.init:
+        model.load_state_dict(torch.load(args.init, map_location=device)["model"])
+        print(f"initialized from {args.init}")
     print(f"parameters: {sum(p.numel() for p in model.parameters()):,}")
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-2)
     steps_per_epoch = len(data.batches(train, batch_frames, False))
     total = args.steps or steps_per_epoch * args.epochs
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=total, pct_start=0.1)
-    use_amp = device.type == "cuda"
+    use_amp = device.type == "cuda" and not args.no_amp
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     ckpt = args.out + ".checkpoint"
     step, epoch0, best = 0, 0, float("inf")

@@ -391,9 +391,15 @@ zapisuje plik wag `.cwnn`. Trening wymaga PyTorch, najlepiej z kartą NVIDIA
 
 ```sh
 pip install torch numpy
-python train/train_cw.py --data dane --out model.cwnn
-python train/train_cw.py --data dane --out model.cwnn --resume   # wznowienie
+python train/train_cw.py --data dane --out model.cwnn --chunk-words 3 --join
+python train/train_cw.py --data dane --out model.cwnn --chunk-words 3 --join --resume   # wznowienie
 ```
+
+`--chunk-words 3` tnie każdy przykład na fragmenty po 1–3 słowa (miejsca cięcia
+wynikają z kluczowania). Bez tego sieć w ogóle nie uczy się czytać kodu: na
+całych przykładach CTC tylko zgaduje częste słowa. `--join` dodaje pary nadań
+z długą przerwą między nimi, żeby przerwa była dekodowana jako spacja. Na kartach
+GTX 10xx dodaj `--no-amp`, a przy 8 GB pamięci karty `--batch-frames 600000`.
 
 Z opcją `--model` tekst każdego kanału dekoduje sieć zamiast klasycznego
 dekodera (ten nadal szacuje prędkość i SNR). Oba dekodery porównuje się na tych

@@ -366,9 +366,16 @@ an NVIDIA GPU (on a CPU it is only good for checking the script):
 
 ```sh
 pip install torch numpy
-python train/train_cw.py --data data --out model.cwnn
-python train/train_cw.py --data data --out model.cwnn --resume   # continue
+python train/train_cw.py --data data --out model.cwnn --chunk-words 3 --join
+python train/train_cw.py --data data --out model.cwnn --chunk-words 3 --join --resume   # continue
 ```
+
+`--chunk-words 3` cuts each example into pieces of 1–3 words (the cut points
+come from the key track). Without it the network does not learn to read the
+code at all: on whole examples CTC only guesses frequent words. `--join` adds
+pairs of transmissions with a long pause between them, so the pause is decoded
+as a space. On GTX 10xx cards add `--no-amp`; with 8 GB of GPU memory add
+`--batch-frames 600000`.
 
 With `--model` the network decodes the text of every channel instead of the
 classic decoder (which still estimates speed and SNR). Compare both on the
