@@ -74,11 +74,28 @@ Poprawka: `--join` (pary nadań z 0,5–3 s szumu między nimi, etykieta ze spac
 * README opisuje wersję Windows (commit `3718df0`).
 * Decyzja: audio z radia i CAT na Windows na razie nie robimy.
 
+### Douczenie z `--join`: `RC_model_join_big.cwnn`
+
+Duży model douczony 20 epok z `--chunk-words 3 --join` (start z
+`model_chunk_big`). SHA-256 pliku:
+`da55109ffb5e3cc6fe738d543146e7926dc0f303df1dcaecdabcdc0e55844ae8`.
+
+`skimmer bench --seed 7 --runs 100`, zgłoszone / CER / błędne spoty na 100 stacji:
+
+| | klasyczny | duży bez `--join` | **RC_model_join_big** |
+|---|---|---|---|
+| IQ, wszystkie | 43,8% / 49,2% / 0,2 | 47,8% / 41,4% / 5,1 | **47,9% / 40,9% / 3,3** |
+| IQ, 10–15 dB | 63,9% / 27,9% | 71,7% / 13,1% | **75,1% / 12,5%** |
+| IQ, 15–20 dB | 85,6% / 13,7% | 89,8% / 5,7% | **92,6% / 4,7%** |
+| audio, wszystkie | 43,0% / 53,4% / 0,7 | 44,7% / 48,8% / 5,0 | **45,3% / 48,3% / 3,3** |
+
+Słów sklejonych z `CQ` w odczytach IQ: 39 zamiast 295. Pozostałe błędne spoty
+to zwykłe błędy odczytu znaku (np. `K0D`, `C1ERR`), nadal ok. 15× więcej niż
+z klasycznego dekodera.
+
 ## W toku
 
-* Douczanie dużego modelu z `--join` (start z `model_chunk_big`, 20 epok):
-  `model_join_big.cwnn` na komputerze treningowym. Potem: sprawdzić, czy
-  `KCQ` zniknęło, i powtórzyć `skimmer bench --seed 7` (IQ i audio).
+* `RC_model_join_big.cwnn` do testu w terenie (Hermes Lite 2, porównanie z RBN).
 
 ## Modele: nazwy i obieg
 
@@ -104,10 +121,9 @@ w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
 
 ## Zadania na przyszłość
 
-1. **Błędne spoty z sieci.** Po douczeniu z `--join` porównać liczbę błędnych
-   spotów z klasycznym dekoderem (cel: blisko 0,2 na 100 stacji). Jeśli nadal
-   za dużo: wymagać potwierdzenia znaku (np. dwa odczyty albo zgodność
-   z klasycznym dekoderem) przed wysłaniem spotu.
+1. **Błędne spoty z sieci.** Po `--join` 3,3 na 100 stacji wobec 0,2
+   z klasycznego dekodera. Pomysł: wymagać potwierdzenia znaku (np. dwa
+   zgodne odczyty albo zgodność z klasycznym dekoderem) przed wysłaniem spotu.
 2. **Wybór i publikacja modelu.** Najlepszy model dołączyć do release
    i opisać w README, który plik `.cwnn` pobrać.
 3. **Release v0.1.0 na GitHub** z zipem dla Windows (wymaga `gh` albo ręcznie
