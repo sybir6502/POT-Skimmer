@@ -29,3 +29,6 @@ rustc-ice-*.txt
 # neural decoder models and training checkpoints (published as release assets)
 *.cwnn
 *.checkpoint
+
+# Python bytecode
+__pycache__/

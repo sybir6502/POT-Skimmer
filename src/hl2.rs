@@ -206,6 +206,11 @@ impl Hl2Reader {
             let gap = seq.wrapping_sub(prev).wrapping_sub(1);
             if gap > 0 && gap < 1 << 20 {
                 self.lost += gap as u64;
+                // Fill lost packets with silence so the time line (and the
+                // times of spots in a recording) does not slip.
+                if gap <= 4096 {
+                    self.out.resize(self.out.len() + gap as usize * 2 * SAMPLES_PER_FRAME * 8, 0);
+                }
             }
         }
         self.rx_seq = Some(seq);
@@ -389,6 +394,8 @@ mod tests {
         p[4..8].copy_from_slice(&5u32.to_be_bytes());
         r.unpack(&p);
         assert_eq!(r.lost, 4);
+        // 4 lost packets filled with silence, then this packet.
+        assert_eq!(r.out.len(), (1 + 4 + 1) * 2 * SAMPLES_PER_FRAME * 8);
     }
 
     #[test]

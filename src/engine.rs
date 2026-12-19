@@ -32,6 +32,10 @@ pub struct EngineConfig {
     pub lo_offset_hz: f64,
     /// Neural decoder model (text from the network instead of the classic decoder).
     pub neural: Option<Arc<crate::neural::Model>>,
+    /// Write the input samples (cs16) to this file, with a `.meta` file beside it.
+    pub record: Option<std::path::PathBuf>,
+    /// Unix time of the first sample of a recording (spot times follow the input).
+    pub start_unix: Option<f64>,
 }
 
 pub const WATERFALL_COLS: usize = 1200;
@@ -121,6 +125,11 @@ impl Engine {
         if cfg.format == SampleFormat::S16mono {
             analyzer.set_noise_half_win(AUDIO_NOISE_HALF_WIN);
         }
+        analyzer.start_unix = cfg.start_unix;
+        let mut recorder = match &cfg.record {
+            Some(p) => Some(crate::record::Recorder::create(p, cfg.rate, input_center)?),
+            None => None,
+        };
         {
             let mut sh = shared.lock().unwrap();
             sh.status = tf(
@@ -227,6 +236,12 @@ impl Engine {
                     bytes.copy_within(used..have, 0);
                     have -= used;
                     sent += out.len() as u64;
+                    if let Some(r) = recorder.as_mut()
+                        && let Err(e) = r.write(&out)
+                    {
+                        shared.lock().unwrap().status = format!("{}: {e}", t(M::RecordError));
+                        recorder = None;
+                    }
                     if realtime {
                         let due = Duration::from_secs_f64(sent as f64 / rate);
                         let el = t0.elapsed();
@@ -259,6 +274,22 @@ impl Engine {
             let rate = cfg.rate;
             let span = cfg.span_hz;
             let mut cur_rig = rig_state;
+            // Diagnostics: SKIMMER_CHANNEL_LOG=path writes every closed channel
+            // (end time, kHz, WPM, SNR, full text) for offline evaluation.
+            let mut chan_log = std::env::var_os("SKIMMER_CHANNEL_LOG")
+                .and_then(|p| std::fs::File::create(p).ok())
+                .map(std::io::BufWriter::new);
+            if chan_log.is_some() {
+                analyzer.keep_retired = true;
+            }
+            fn log_views(w: &mut Option<std::io::BufWriter<std::fs::File>>, t: f64, v: &[crate::analyzer::ChannelView]) {
+                use std::io::Write;
+                if let Some(w) = w {
+                    for c in v {
+                        let _ = writeln!(w, "{t:.1}\t{:.2}\t{:.0}\t{:.0}\t{}", c.freq_hz / 1e3, c.wpm, c.snr_db, c.text.trim());
+                    }
+                }
+            }
             threads.push(std::thread::spawn(move || {
                 let mut bb = Vec::new();
                 let mut last_view = Instant::now();
@@ -303,6 +334,10 @@ impl Engine {
                     busy += t.elapsed();
                     samples += chunk.len() as u64;
 
+                    if !analyzer.retired.is_empty() {
+                        let r = std::mem::take(&mut analyzer.retired);
+                        log_views(&mut chan_log, analyzer.time_now(), &r);
+                    }
                     let wf = std::mem::take(&mut analyzer.wf_out);
                     let spots = std::mem::take(&mut analyzer.spots_out);
                     let views = if last_view.elapsed() > Duration::from_millis(150) {
@@ -341,6 +376,9 @@ impl Engine {
                     }
                 }
                 analyzer.finish();
+                let r = std::mem::take(&mut analyzer.retired);
+                log_views(&mut chan_log, analyzer.time_now(), &r);
+                log_views(&mut chan_log, analyzer.time_now(), &analyzer.views());
                 let spots = std::mem::take(&mut analyzer.spots_out);
                 let mut sh = shared.lock().unwrap();
                 for s in spots {

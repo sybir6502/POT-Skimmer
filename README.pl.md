@@ -320,6 +320,33 @@ korzystać inne stacje w Twojej sieci (a po przekierowaniu portu także
 z Internetu). Spoty są trzymane tylko w pamięci (ostatnie 5000). Łączenie
 z innymi węzłami clustra nie jest jeszcze obsługiwane.
 
+### Nagrywanie i porównanie z RBN
+
+`--record PLIK` zapisuje próbki wejściowe (cs16) podczas dekodowania, a obok
+`PLIK.meta` (próbkowanie, środek, czas startu). Przy odtwarzaniu przez
+`--source file --file PLIK` plik meta ustawia format, próbkowanie i środek,
+a czasy spotów odpowiadają nagraniu. Dzięki temu nagranie można ocenić od nowa
+po każdej zmianie dekodera (ok. 17× szybciej niż w czasie rzeczywistym przy
+192 kHz). Ctrl-C kończy `decode` na żywo porządnie (nagranie jest domykane).
+
+```sh
+target/release/skimmer decode --source hl2 --freq 7028 --span 60 --record 40m.cs16
+target/release/skimmer decode --source file --file 40m.cs16 --freq 7028 --span 60 > spoty.txt
+```
+
+W `tools/` są skrypty do porównań z Reverse Beacon Network: `rbn_log.py`
+zapisuje spoty RBN (RBN prosi o znak), `rbn_eval.py` ocenia nasze spoty
+(poprawne, prawdziwa stacja gdzie indziej, błędny odczyt; jaki odsetek stacji
+RBN słyszanych w pobliżu zgłosiliśmy), a `missed.py` pokazuje, dlaczego stacje
+przepadły (wymaga `SKIMMER_CHANNEL_LOG=kanaly.txt` przy dekodowaniu).
+
+### Baza znaków
+
+Z plikiem Super Check Partial (`MASTER.SCP`, z supercheckpartial.com) znak,
+którego nie ma w bazie, musi być odczytany więcej razy, zanim trafi do spotu;
+to usuwa większość błędnych odczytów. Umieść plik w
+`~/.config/skimmer/MASTER.SCP` albo podaj `--scp ŚCIEŻKA` (`--scp none` wyłącza).
+
 ### Inne źródła
 
 ```sh

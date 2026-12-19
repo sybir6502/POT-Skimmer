@@ -13,6 +13,7 @@ mod hl2;
 mod siggen;
 mod gui;
 mod morse;
+mod record;
 mod source;
 mod spots;
 
@@ -178,6 +179,31 @@ pub struct RunArgs {
     /// Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used
     #[arg(long, value_name = "PATH")]
     pub model: Option<PathBuf>,
+    /// Record the input samples to this file (cs16, with PATH.meta beside it) for playback with --source file
+    #[arg(long, value_name = "PATH")]
+    pub record: Option<PathBuf>,
+    /// Callsign database (MASTER.SCP); default ~/.config/skimmer/MASTER.SCP if present, "none" = off
+    #[arg(long, value_name = "PATH")]
+    pub scp: Option<PathBuf>,
+}
+
+impl RunArgs {
+    /// Load the callsign database, if there is one.
+    pub fn load_scp(&self) {
+        let path = match &self.scp {
+            Some(p) if p.as_os_str() == "none" => return,
+            Some(p) => Some(p.clone()),
+            None => config::default_path()
+                .and_then(|c| c.parent().map(|d| d.join("MASTER.SCP")))
+                .filter(|p| p.exists()),
+        };
+        if let Some(p) = path {
+            match spots::load_scp(&p) {
+                Ok(n) => eprintln!("{}", tf(M::ScpLoaded, &[&n, &p.display()])),
+                Err(e) => eprintln!("{}: {e}", p.display()),
+            }
+        }
+    }
 }
 
 impl RunArgs {
@@ -234,6 +260,15 @@ impl RunArgs {
             },
             SourceArg::Stdin => SourceKind::Stdin,
         };
+        // A recording made with --record carries its own format, rate,
+        // centre and start time.
+        let meta = match (&source, self.source) {
+            (SourceKind::File { path, .. }, SourceArg::File) => record::read_meta(path)?,
+            _ => None,
+        };
+        if let Some(m) = &meta {
+            eprintln!("{}", tf(M::RecordMeta, &[&format!("{:.1}", m.center_hz / 1e3), &m.rate]));
+        }
         Ok(EngineConfig {
             source,
             format: match self.source {
@@ -242,17 +277,23 @@ impl RunArgs {
                 SourceArg::Rtlsdr => SampleFormat::U8,
                 SourceArg::Hl2 => SampleFormat::Cf32,
                 SourceArg::Audio => SampleFormat::S16mono,
-                _ => self.format,
+                _ => meta.as_ref().map(|m| m.format).unwrap_or(self.format),
             },
             rate: match self.source {
                 SourceArg::Hl2 => hl2::pick_rate(self.rate, self.span * 1e3),
-                _ => self.rate,
+                _ => meta.as_ref().map(|m| m.rate).unwrap_or(self.rate),
             },
             band_center_hz: self.freq * 1e3,
             span_hz: self.span * 1e3,
-            input_center_hz: self.input_center.unwrap_or(self.freq) * 1e3,
+            input_center_hz: match (self.input_center, &meta) {
+                (Some(c), _) => c * 1e3,
+                (None, Some(m)) => m.center_hz,
+                (None, None) => self.freq * 1e3,
+            },
             lo_offset_hz: self.lo_offset * 1e3,
             neural: load_model(self.model.as_deref())?,
+            record: self.record.clone(),
+            start_unix: meta.and_then(|m| m.start_unix),
         })
     }
 }
@@ -536,6 +577,8 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "grid" => M::ArgGrid,
             "rbn_compat" => M::ArgRbnCompat,
             "model" => M::ArgModel,
+            "record" => M::ArgRecord,
+            "scp" => M::ArgScp,
             "lang" => M::ArgLang,
             "config" => M::ArgConfig,
             "no_config" => M::ArgNoConfig,
@@ -656,9 +699,42 @@ fn run(cli: Cli) -> Result<()> {
             };
             dataset::run(&cfg, &d.out)
         }
-        Some(Cmd::Decode(r)) => decode(r),
-        Some(Cmd::Gui(r)) => gui::run(r),
-        None => gui::run(cli.run),
+        Some(Cmd::Decode(r)) => {
+            r.load_scp();
+            decode(r)
+        }
+        Some(Cmd::Gui(r)) => {
+            r.load_scp();
+            gui::run(r)
+        }
+        None => {
+            cli.run.load_scp();
+            gui::run(cli.run)
+        }
+    }
+}
+
+/// Ctrl-C / SIGTERM sets a flag instead of killing the process.
+mod interrupt {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(unix)]
+    extern "C" fn on_signal(_: libc::c_int) {
+        STOP.store(true, Ordering::Relaxed);
+    }
+
+    pub fn install() {
+        #[cfg(unix)]
+        unsafe {
+            let h = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::signal(libc::SIGINT, h);
+            libc::signal(libc::SIGTERM, h);
+        }
+    }
+
+    pub fn requested() -> bool {
+        STOP.load(Ordering::Relaxed)
     }
 }
 
@@ -700,9 +776,21 @@ fn decode(r: RunArgs) -> Result<()> {
     eprintln!("{}", shared.lock().unwrap().status);
     let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr | SourceArg::Hl2 | SourceArg::Audio);
     if live {
-        // Live: print a channel summary every 10 s until Ctrl-C.
+        // Live: print a channel summary every 10 s until Ctrl-C, then stop
+        // cleanly (the recording is completed, the HL2 is told to stop).
+        interrupt::install();
+        let mut ticks = 0u32;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if interrupt::requested() {
+                engine.stop();
+                let _ = printer.join();
+                return Ok(());
+            }
+            ticks += 1;
+            if ticks % 100 != 0 {
+                continue;
+            }
             let sh = shared.lock().unwrap();
             set_segment(&sh);
             let load = format!("{:.0}", sh.dsp_load * 100.0);

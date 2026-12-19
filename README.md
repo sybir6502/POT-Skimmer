@@ -320,6 +320,33 @@ The node listens on all network interfaces, so other stations on your network
 memory only (the last 5000). Linking with other cluster nodes is not
 supported yet.
 
+### Recording and comparison with RBN
+
+`--record FILE` saves the input samples (cs16) while decoding, with
+`FILE.meta` (rate, centre, start time) beside it. Played back with
+`--source file --file FILE`, the meta file sets format, rate and centre, and
+spot times follow the recording, so a recording can be scored again after
+every change to the decoder (about 17x faster than real time at 192 kHz).
+Ctrl-C ends a live `decode` cleanly (the recording is completed).
+
+```sh
+target/release/skimmer decode --source hl2 --freq 7028 --span 60 --record 40m.cs16
+target/release/skimmer decode --source file --file 40m.cs16 --freq 7028 --span 60 > spots.txt
+```
+
+`tools/` holds scripts for comparing with the Reverse Beacon Network:
+`rbn_log.py` logs RBN spots (RBN asks for a callsign), `rbn_eval.py` scores
+our spots against them (correct, real station elsewhere, misread; share of
+RBN stations near us that we spotted) and `missed.py` shows why stations
+were missed (needs `SKIMMER_CHANNEL_LOG=chan.txt` when decoding).
+
+### Callsign database
+
+With a Super Check Partial file (`MASTER.SCP`, from supercheckpartial.com)
+a callsign that is not in it needs more readings before it is spotted, which
+removes most misreads. Put the file in `~/.config/skimmer/MASTER.SCP` or
+give `--scp PATH` (`--scp none` turns it off).
+
 ### Other sources
 
 ```sh

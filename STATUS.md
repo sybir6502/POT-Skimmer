@@ -162,6 +162,25 @@ spoty RBN z telnetu (login SQ5TK). Skrypty i dane poza repo (scratchpad).
 * Do porównania z RBN: zapisywać spoty z obu dekoderów z czasem
   (klaster DX skimmera, port 7300) i pobrać spoty RBN z tego samego okresu.
 
+### Ocena na nagraniu (2026-12-19, zawody na 40 m)
+
+Nagranie HL2 `--record` (192 kHz, 7001–7055 kHz) i log RBN w
+`~/skimmer-nagrania/2026-12-19_40m/` (poza repo; 2 h od 14:01 UTC).
+Fragment 29 min (`test30/`), klasyczny dekoder, `tools/rbn_eval.py`:
+
+| wersja | trafność | pokrycie | błędne znaki |
+|---|---|---|---|
+| start | 65% | 55% | 62 |
+| + odrzucanie doklejonych/uciętych wariantów (`overlaps`), bez `5NN…` | 73% | 55% | 42 |
+| + MASTER.SCP (znak spoza bazy: 3 odczyty z kontekstem albo 5) | 89% | 55% | 14 |
+| + rozdzielanie sklejonych słów (`CQRZ9LR` → `CQ RZ9LR`) | 88% | 57% | 16 |
+
+Trafność = znaki, które RBN widział (≥2 skimmery); pokrycie = stacje
+potwierdzone przez ≥2 pobliskie skimmery RBN, które zgłosiliśmy.
+Przeoczone (`tools/missed.py`): ok. 19 kanałów z tekstem-śmieciami (6 z
+prędkością zawyżoną o >30%), 12 z prawie dobrym znakiem. Następnie:
+sprawdzić na całych 2 h, śledzenie prędkości, model `RC_`.
+
 ## Zadania na przyszłość
 
 1. **Błędne spoty z sieci.** Po `--join` 3,3 na 100 stacji wobec 0,2

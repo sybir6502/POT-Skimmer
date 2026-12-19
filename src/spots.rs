@@ -1,8 +1,34 @@
 //! Callsign extraction from decoded text and spot generation.
 
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
+
+/// Known callsigns (Super Check Partial, MASTER.SCP). When loaded, a call
+/// that is not in it needs more readings before it is spotted.
+static SCP: OnceLock<HashSet<String>> = OnceLock::new();
+
+/// Load a MASTER.SCP file (one call per line; `#` and `!` lines skipped).
+/// Returns the number of calls. Only the first call in a process takes effect.
+pub fn load_scp(path: &std::path::Path) -> std::io::Result<usize> {
+    let text = std::fs::read_to_string(path)?;
+    let set: HashSet<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .map(|l| l.to_ascii_uppercase())
+        .collect();
+    let n = set.len();
+    let _ = SCP.set(set);
+    Ok(n)
+}
+
+/// Some(true/false) if a call database is loaded, None otherwise.
+fn scp_known(call: &str) -> Option<bool> {
+    let scp = SCP.get()?;
+    let base = call.split('/').max_by_key(|p| p.len()).unwrap_or(call);
+    Some(scp.contains(base))
+}
 
 fn call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -24,6 +50,10 @@ pub fn as_callsign(tok: &str) -> Option<String> {
     }
     let base = parts.iter().max_by_key(|p| p.len())?;
     if !call_re().is_match(base) {
+        return None;
+    }
+    // A contest report run into a callsign ("5NN3T") is not a callsign.
+    if base.starts_with("5NN") {
         return None;
     }
     Some(tok.to_string())
@@ -97,7 +127,9 @@ impl CallTracker {
             if ch == ' ' {
                 if !self.partial.is_empty() {
                     let w = std::mem::take(&mut self.partial);
-                    self.word(w, frame, respot_frames, &mut out);
+                    for piece in split_glued(&w) {
+                        self.word(piece, frame, respot_frames, &mut out);
+                    }
                 }
             } else {
                 self.partial.push(ch);
@@ -163,7 +195,11 @@ impl CallTracker {
 
     fn check(&mut self, call: String, cq: bool, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
         let (count, ctx) = self.seen[&call];
-        let ok = (count >= 2 && ctx) || count >= 3;
+        let ok = match scp_known(&call) {
+            // Unknown to the call database: most such reads are misreads.
+            Some(false) => (count >= 3 && ctx) || count >= 5,
+            _ => (count >= 2 && ctx) || count >= 3,
+        };
         if !ok {
             return;
         }
@@ -172,11 +208,13 @@ impl CallTracker {
                 return;
             }
         // A one-character variant of a more frequent call on this channel is
-        // almost certainly a decoding error (W1AV vs W1AW).
+        // almost certainly a decoding error (W1AV vs W1AW), and so is a call
+        // with a fragment of the next word glued on (RC9ATEI next to RC9A) or
+        // a call missing its first or last characters (IK1P next to IK1PMR).
         let better_variant = self
             .seen
             .iter()
-            .any(|(c, (n, _))| c != &call && *n >= count && near(c, &call));
+            .any(|(c, (n, _))| c != &call && *n >= count && (near(c, &call) || overlaps(c, &call)));
         if better_variant {
             return;
         }
@@ -191,6 +229,44 @@ impl CallTracker {
             .max_by_key(|(_, f)| **f)
             .map(|(c, _)| c.as_str())
     }
+}
+
+/// Words that a fast sender often runs into the callsign next to them.
+const GLUE_WORDS: &[&str] = &["TEST", "QRZ", "5NN", "CQ", "DE", "TU"];
+
+/// Split a word that is not a callsign at the common words inside it, when
+/// that yields a callsign: "CQRZ9LR" -> CQ RZ9LR, "NQDEOH2CIP" -> NQ DE OH2CIP,
+/// "TESTIT9JYI" -> TEST IT9JYI. Other words are returned unchanged.
+fn split_glued(w: &str) -> Vec<String> {
+    if w.len() < 5 || as_callsign(w).is_some() {
+        return vec![w.to_string()];
+    }
+    for g in GLUE_WORDS {
+        let mut from = 0;
+        while let Some(p) = w[from..].find(g).map(|p| p + from) {
+            let (a, b) = (&w[..p], &w[p + g.len()..]);
+            let mut parts: Vec<String> = Vec::new();
+            if !a.is_empty() {
+                parts.extend(split_glued(a));
+            }
+            parts.push(g.to_string());
+            if !b.is_empty() {
+                parts.extend(split_glued(b));
+            }
+            if parts.iter().any(|x| as_callsign(x).is_some()) {
+                return parts;
+            }
+            from = p + 1;
+        }
+    }
+    vec![w.to_string()]
+}
+
+/// True if one call is contained in the other (a glued-on or cut-off part).
+/// The shorter one must still be a callsign of at least 3 characters.
+fn overlaps(a: &str, b: &str) -> bool {
+    let (s, l) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    s.len() >= 3 && s.len() < l.len() && l.contains(s)
 }
 
 /// True if two callsigns differ by exactly one substituted, inserted or deleted character.
@@ -251,6 +327,37 @@ mod tests {
         let c = t.feed("CQ DE SP5A SP5A K ", 0, 1000);
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].call, "SP5A");
+    }
+
+    #[test]
+    fn glued_and_cut_calls() {
+        assert!(as_callsign("5NN3T").is_none());
+        // A fragment of TEST glued onto a known call is not spotted.
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ TEST RC9A RC9A TEST RC9A TEST ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(t.feed("CQ RC9ATEI RC9ATEI RC9ATEI ", 10, 1000).is_empty());
+        // Nor is a call missing its last letters.
+        let mut t = CallTracker::default();
+        assert_eq!(t.feed("CQ DE IK1PMR IK1PMR IK1PMR K ", 0, 1000).len(), 1);
+        assert!(t.feed("DE IK1P IK1P K ", 10, 1000).is_empty());
+        assert!(overlaps("UA9CDC", "A9CDC"));
+        assert!(!overlaps("SP5A", "SP5A"));
+    }
+
+    #[test]
+    fn glued_words() {
+        assert_eq!(split_glued("CQRZ9LR"), ["CQ", "RZ9LR"]);
+        assert_eq!(split_glued("NQDEOH2CIP"), ["NQ", "DE", "OH2CIP"]);
+        assert_eq!(split_glued("TESTIT9JYI"), ["TEST", "IT9JYI"]);
+        assert_eq!(split_glued("YO4NFTEST"), ["YO4NF", "TEST"]);
+        // Callsigns and words without a callsign inside stay as they are.
+        assert_eq!(split_glued("DL1DE"), ["DL1DE"]);
+        assert_eq!(split_glued("TESTING"), ["TESTING"]);
+        let mut t = CallTracker::default();
+        let c = t.feed("CQRZ9LR TEST CQRZ9LR TEST ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "RZ9LR");
     }
 
     #[test]

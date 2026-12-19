@@ -91,6 +91,9 @@ pub struct Analyzer {
     pub retired: Vec<ChannelView>,
     consumed: u64,
     neural: Option<Arc<neural::Model>>,
+    /// Unix time of the first sample (recordings): spot times then follow
+    /// the position in the input instead of the wall clock.
+    pub start_unix: Option<f64>,
 }
 
 impl Analyzer {
@@ -157,6 +160,7 @@ impl Analyzer {
             keep_retired: false,
             retired: Vec::new(),
             consumed: 0,
+            start_unix: None,
             neural: None,
         }
     }
@@ -293,10 +297,10 @@ impl Analyzer {
                 i += 1;
             }
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now = match self.start_unix {
+            Some(t0) => (t0 + self.consumed as f64 / self.fs) as u64,
+            None => SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+        };
         for (bin, c, snr, wpm) in new_spots {
             let freq_hz = self.refined_freq(bin);
             self.spots_out.push(Spot {
@@ -424,6 +428,15 @@ impl Analyzer {
     pub fn bin_of(&self, hz: f64) -> usize {
         let i = (hz - self.center_hz) * self.n as f64 / self.fs + (self.n / 2) as f64 - self.lo as f64;
         (i.round().max(0.0) as usize).min(self.nb - 1)
+    }
+
+    /// Unix time of the newest processed sample (recording time when
+    /// `start_unix` is set, the wall clock otherwise).
+    pub fn time_now(&self) -> f64 {
+        match self.start_unix {
+            Some(t0) => t0 + self.consumed as f64 / self.fs,
+            None => SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0),
+        }
     }
 
     pub fn views(&self) -> Vec<ChannelView> {
