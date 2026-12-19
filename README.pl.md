@@ -172,10 +172,12 @@ target/release/skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
 
 * `--hl2-gain` to wzmocnienie LNA w dB (od -12 do 48, domyślnie 20). Zmniejsz
   je, jeśli silne sygnały dają fałszywe kanały.
-* Częstotliwość próbkowania jest dobierana do szerokości (48, 96, 192 lub
-  384 kHz); `--rate` z jedną z tych wartości ją wymusza. Szerokość do ok. 300 kHz.
+* Częstotliwość próbkowania jest dobierana do szerokości (96 kHz dla 50 kHz,
+  192 kHz dla 60–100 kHz, 384 kHz dla 200 kHz); `--rate` z wartością 48000,
+  96000, 192000 lub 384000 ją wymusza.
 * Wyjścia open collector są ustawiane według pasma dla **płytki filtrów N2ADR**
-  (filtr dolnoprzepustowy i górnoprzepustowy 3 MHz); `--hl2-no-filters` je wyłącza.
+  (filtr dolnoprzepustowy i górnoprzepustowy 3 MHz, te same bity co w Quisku);
+  `--hl2-no-filters` je wyłącza.
 * Używany jest tylko odbiornik 1. Skimmer nigdy nie kluczuje radia: MOX jest
   wyłączony, a poziom wysterowania TX wynosi 0.
 * Z radia może naraz odbierać tylko jeden program; jeśli jest zajęte, najpierw

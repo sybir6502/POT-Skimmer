@@ -342,12 +342,15 @@ fn set_recv_buffer(_sock: &UdpSocket, _size: i32) -> io::Result<()> {
 }
 
 /// Sample rate for a band of `span_hz`: `requested` if the radio offers it,
-/// else the lowest rate at least 1.25 times the span.
+/// else the lowest rate that holds the whole span (the engine requires
+/// rate >= span) and whose decimated output (rate / round(rate / span), as
+/// the engine computes it) is at least about the span.
 pub fn pick_rate(requested: f64, span_hz: f64) -> f64 {
     if RATES.iter().any(|r| (*r - requested).abs() < 1.0) {
         return requested;
     }
-    *RATES.iter().find(|r| **r >= span_hz * 1.25).unwrap_or(&RATES[3])
+    let out = |r: f64| r / (r / span_hz).round().max(1.0);
+    *RATES.iter().find(|r| **r >= span_hz && out(**r) >= span_hz * 0.95).unwrap_or(&RATES[3])
 }
 
 #[cfg(test)]
@@ -392,6 +395,8 @@ mod tests {
     fn rates_and_filters() {
         assert_eq!(pick_rate(2_000_000.0, 50_000.0), 96_000.0);
         assert_eq!(pick_rate(384_000.0, 50_000.0), 384_000.0);
+        assert_eq!(pick_rate(2_000_000.0, 60_000.0), 192_000.0);
+        assert_eq!(pick_rate(2_000_000.0, 100_000.0), 192_000.0);
         assert_eq!(pick_rate(2_000_000.0, 200_000.0), 384_000.0);
         assert_eq!(n2adr_oc(7_020_000.0), 0x44);
         assert_eq!(n2adr_oc(1_830_000.0), 0x01);

@@ -171,10 +171,12 @@ target/release/skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
 
 * `--hl2-gain` is the LNA gain in dB (-12 to 48, default 20). Lower it if
   strong signals produce spurious channels.
-* The sample rate is picked from the width (48, 96, 192 or 384 kHz); `--rate`
-  with one of these values forces it. Widths up to about 300 kHz are possible.
+* The sample rate is picked from the width (96 kHz for 50 kHz, 192 kHz for
+  60–100 kHz, 384 kHz for 200 kHz); `--rate` with 48000, 96000, 192000 or
+  384000 forces it.
 * The open-collector outputs are set by band for the **N2ADR filter board**
-  (low-pass filter and the 3 MHz high-pass); `--hl2-no-filters` leaves them off.
+  (low-pass filter and the 3 MHz high-pass, the same bits as Quisk uses);
+  `--hl2-no-filters` leaves them off.
 * Only receiver 1 is used. The skimmer never keys the radio: MOX stays off and
   the TX drive level at 0.
 * Only one program can receive from the radio at a time; if it is busy, close

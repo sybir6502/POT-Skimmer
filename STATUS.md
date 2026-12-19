@@ -73,8 +73,17 @@ Poprawka: `--join` (pary nadań z 0,5–3 s szumu między nimi, etykieta ze spac
   i GUI czytają stacje. I/Q z radia jest lustrzane względem pozostałych źródeł,
   dlatego jest sprzęgane (sprawdzone przestrojeniem o 3 kHz: stacje zostają
   na swoich częstotliwościach).
-* Niesprawdzone: filtry N2ADR (zgodność bitów OC z Quiskiem), inne pasma,
-  Windows, szerokości > 50 kHz.
+* Filtry N2ADR: bity OC zgodne z `Hermes_BandDict` z Quiska i stroną N2ADR.
+  Sprawdzone pomiarem (2026-12-19): na 7,1 MHz filtr 160 m tłumi o ok. 48 dB
+  wobec 0x44; na 14,05 MHz filtr 40 m tłumi o ok. 30 dB wobec 0x48; na 28 MHz
+  filtr 15 m obniża szum o 7 dB wobec 0x60. Działania HPF (bit 6) nie
+  udało się jednoznacznie pokazać (na 1 MHz szum -6 dB, najsilniejszy prążek
+  bez zmian, może to prążek wewnętrzny).
+* Częstotliwość próbkowania dobierana tak, żeby szerokość po decymacji
+  odpowiadała `--span` (25/50 kHz: 48/96 kHz, 60–100 kHz: 192 kHz,
+  200 kHz: 384 kHz); sprawdzone dla 25–200 kHz.
+* Niesprawdzone: Windows. Po Ctrl-C radio nie dostaje polecenia stop
+  (strumień leci dalej, następne uruchomienie go przejmuje).
 
 ### Windows
 
@@ -124,7 +133,32 @@ anteną, równolegle z klasycznym dekoderem, i porównać spoty z tym, co
 w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
 
 * Źródło dla HL2 jest gotowe: `--source hl2` (zob. wyżej „Hermes Lite 2”).
-  Przed wyjazdem sprawdzić na docelowym paśmie i z płytką filtrów N2ADR.
+
+### Pierwsze porównanie z RBN (2026-12-19, 13:05–13:34 UTC)
+
+40 m (7001–7055 kHz), HL2 z N2ADR, klasyczny dekoder (bez modelu), 29 min;
+spoty RBN z telnetu (login SQ5TK). Skrypty i dane poza repo (scratchpad).
+
+* RBN: 2823 spotów CW w tym paśmie, 144 znaki; połowa (72) słyszana tylko
+  przez dalekie skimmery (USA, Azja). My: 19 spotów, 15 znaków.
+* Częstotliwości zgadzają się z RBN co do 0,1 kHz (kalibracja HL2 dobra),
+  prędkości też (np. 28/27, 16/16, 26/26 WPM).
+* **Poprawne znaki:** 8 stacji (SM4OTI, E71A, DH2UAI, DD7CW, RT85ZK, OK5NZ,
+  HG5C, IQ3AAY). **Błędne:** 7 z 15 naszych znaków: IK1SOW→`IK1SOE`,
+  DL1NCH→`DL1NTEH`, OH2CIP→`H2CIP`, 9A0V→`9A2T`, RQ6OG→`RQ6OM`,
+  DD7CW→`DD7CWDT`, `I5E`. W `bench` klasyczny dekoder ma 0,2 błędnych spotów
+  na 100 stacji; na prawdziwym paśmie jest dużo gorzej.
+* **Silne stacje bez spotu:** ok. 50 stacji słyszanych przez pobliskie
+  skimmery RBN (np. DK4AC 12 WPM, DL3YEE, EA4BB, F4HXJ), u nas kanał z
+  tekstem-śmieciami. U DK4AC kanał oszacował 49–60 WPM zamiast 12 WPM
+  (`DE DK SEATN SKHEAC`), obok silna stacja 170 Hz dalej. Do zbadania:
+  śledzenie prędkości (zawyżanie przy wolnych stacjach) i separacja sąsiednich
+  sygnałów.
+* **SNR:** dla poprawnych spotów nasz SNR = SNR pobliskich skimmerów RBN
+  + ok. 16 dB (odch. std. 7 dB, n=12). Różnica to głównie inna szerokość
+  odniesienia (my: 50 Hz).
+* Następny krok: to samo z modelem `RC_model_join_big.cwnn` (brak go na tym
+  komputerze) i dłuższy pomiar.
 * Do porównania z RBN: zapisywać spoty z obu dekoderów z czasem
   (klaster DX skimmera, port 7300) i pobrać spoty RBN z tego samego okresu.
 
