@@ -131,11 +131,14 @@ w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
 4. **Słabe sygnały (< 5 dB).** Sieć prawie nic nie czyta. Pomysły: więcej
    danych z niskim SNR (`skimmer dataset` z większym `--count`), trening
    z naciskiem na 0–10 dB. Większy model sam nie pomógł.
-5. **Opóźnienie sieci:** dekodowanie krokami po ~4 s, tekst pojawia się
+5. **Lżejszy model RC:** douczyć mały model (`model_chunk`, 96 kanałów)
+   z `--join` jako tańszą obliczeniowo wersję `RC_` (ok. 2× mniej CPU niż duży);
+   na GTX 1070 ok. 1 h. Odłożone na po teście w terenie.
+6. **Opóźnienie sieci:** dekodowanie krokami po ~4 s, tekst pojawia się
    kilka sekund później niż z klasycznego dekodera.
-6. **Windows:** sprawdzić `--source rtlsdr` i `--source hackrf` z prawdziwym
+7. **Windows:** sprawdzić `--source rtlsdr` i `--source hackrf` z prawdziwym
    sprzętem. Audio z radia (WASAPI) i CAT (port COM) odłożone.
-7. **SDRplay RSP1:** nadal nie odbiera sygnałów na testowanym klonie (zob. README).
+8. **SDRplay RSP1:** nadal nie odbiera sygnałów na testowanym klonie (zob. README).
 
 ## Uwagi praktyczne
 
