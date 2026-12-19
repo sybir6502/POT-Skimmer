@@ -347,11 +347,22 @@ impl Model {
 }
 
 /// Greedy CTC over logits, continuing from the previous class `prev`.
-fn ctc_greedy(m: &Model, logits: &[Vec<f32>], prev: &mut usize, out: &mut String) {
+/// Each character comes with its confidence: the highest probability the
+/// network gave it over the frames where it is the best class.
+fn ctc_greedy(m: &Model, logits: &[Vec<f32>], prev: &mut usize, out: &mut Vec<(char, f32)>) {
+    let mut in_run = false;
     for row in logits {
         let b = m.best(row);
-        if b != *prev && b != 0 {
-            out.push(m.vocab[b - 1]);
+        if b != 0 {
+            let p = 1.0 / row.iter().map(|&v| (v - row[b]).exp()).sum::<f32>();
+            if b != *prev {
+                out.push((m.vocab[b - 1], p));
+                in_run = true;
+            } else if in_run && let Some(last) = out.last_mut() {
+                last.1 = last.1.max(p);
+            }
+        } else {
+            in_run = false;
         }
         *prev = b;
     }
@@ -427,6 +438,8 @@ pub struct Stream {
     pending: VecDeque<Pending>,
     prev: usize,
     new_text: String,
+    /// Confidence of each character of `new_text`.
+    new_conf: Vec<f32>,
     /// Decoded text (bounded).
     pub text: String,
 }
@@ -446,6 +459,7 @@ impl Stream {
             pending: VecDeque::new(),
             prev: 0,
             new_text: String::new(),
+            new_conf: Vec::new(),
             text: String::new(),
         }
     }
@@ -504,11 +518,11 @@ impl Stream {
     fn collect(&mut self, m: &Model, max_left: usize) {
         while let Some(p) = self.pending.front() {
             let wait = self.pending.len() > max_left;
-            let mut text = String::new();
+            let mut text = Vec::new();
             match p {
                 Pending::Quiet => {
                     self.prev = 0;
-                    text.push(' ');
+                    text.push((' ', 1.0));
                 }
                 Pending::Running { first, last, rx } => {
                     let logits = if wait { rx.recv().ok() } else {
@@ -531,12 +545,13 @@ impl Stream {
         }
     }
 
-    fn append(&mut self, text: &str) {
-        for ch in text.chars() {
+    fn append(&mut self, text: &[(char, f32)]) {
+        for &(ch, p) in text {
             if ch == ' ' && (self.text.is_empty() || self.text.ends_with(' ')) {
                 continue;
             }
             self.new_text.push(ch);
+            self.new_conf.push(p);
             self.text.push(ch);
         }
         if self.text.len() > MAX_TEXT {
@@ -548,8 +563,9 @@ impl Stream {
         }
     }
 
-    pub fn take_new(&mut self) -> String {
-        std::mem::take(&mut self.new_text)
+    /// New text and the confidence of each of its characters (1 for spaces).
+    pub fn take_new_conf(&mut self) -> (String, Vec<f32>) {
+        (std::mem::take(&mut self.new_text), std::mem::take(&mut self.new_conf))
     }
 }
 

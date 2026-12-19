@@ -219,8 +219,38 @@ Całe 2 h (673 stacje potwierdzone, 452 w pobliżu):
 | sama sieć | 78% | 55% |
 | oba, potwierdzenie przez klasyczny | 84% | 68% |
 
+### Ucięte fragmenty znaków i pewność odczytu (2026-12-19)
+
+* Znak spoza MASTER.SCP jest odrzucany, gdy na tym kanale co najmniej 2×
+  częściej czytany znak ma ten sam początek lub koniec (BG0T obok BG0DLA,
+  T4LM obok RU4LM, Z3U obok Z32TO; `same_ends` w `spots.rs`). Spot z sieci
+  wymaga też, żeby klasyczny tracker nie wolał wariantu (YO4N przy YO4NF).
+
+| | trafność | pokrycie |
+|---|---|---|
+| 6 min, oba dekodery | 84% → 87% | 68% → 65% |
+| 30 min, klasyczny | 88% → 90% | 57% → 57% |
+| 30 min, oba dekodery | 85% → 90% | 62% → 59% |
+| 2 h, klasyczny | 82% → 87% (nieznane 66 → 45) | 44% → 44% |
+
+* Pewność odczytu z sieci (maks. prawdopodobieństwo znaku w CTC, słowo =
+  najsłabszy znak) dobrze rozdziela odczyty (30 min, 7335 słów: próg 0,7
+  zostawia 92,5% prawdziwych i 65% pomyłek), ale nie zmienia spotów: spoty
+  z sieci i tak potwierdza klasyczny, a pozostałe pomyłki pochodzą
+  z klasycznego, który pewności nie ma. Mechanizm zostaje wyłączony
+  (`SKIMMER_CONF_MIN`, zapis `SKIMMER_CONF_LOG`); do użycia przez dekoder
+  bayesowski.
+* Porównanie z RBN tylko na stacjach wołających CQ (RBN to w 99,5% spoty
+  CQ): stacja liczy się, gdy w tekście jej kanału stoi przy CQ/TEST. 30 min,
+  przed poprawką fragmentów: klasyczny 91% / 55%, oba 89% / 59%; mediana 47
+  pobliskich skimmerów RBN 99% / 58%, najlepszy (S53A) 92% / 76%.
+
 ## Zadania na przyszłość
 
+0. **Dekoder bayesowski** (jak w CW Skimmer): miękkie decyzje, model
+   długości elementów z tempem jako częścią hipotezy, prawdopodobieństwa
+   znaków, Viterbi; daje pewność odczytu klasycznej ścieżce. Jako opcja
+   `--decoder bayes`, porównanie w `bench` i na nagraniach z RBN.
 1. **Douczenie sieci:** wolne tempo, dane bliższe prawdziwemu pasmu; plan
    w `train/DOUCZENIE.md`. (Błędne spoty z sieci: rozwiązane potwierdzaniem
    przez klasyczny dekoder, zob. wyżej.)

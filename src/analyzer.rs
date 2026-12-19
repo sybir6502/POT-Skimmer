@@ -43,7 +43,41 @@ struct Channel {
     calls: CallTracker,
     /// Callsigns from the neural decoder's text.
     nn_calls: CallTracker,
+    /// Word in progress for `SKIMMER_CONF_LOG`: text, lowest confidence.
+    log_word: (String, f32),
     idle: u64,
+}
+
+/// Diagnostics: SKIMMER_CONF_LOG=path writes every callsign-like word of the
+/// neural decoder with the lowest confidence of its characters
+/// ("unix\tkHz\tword\tconf").
+fn conf_log() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+    static LOG: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    LOG.get_or_init(|| {
+        let p = std::env::var_os("SKIMMER_CONF_LOG")?;
+        std::fs::File::create(p).ok().map(std::sync::Mutex::new)
+    })
+    .as_ref()
+}
+
+fn log_words(log: &std::sync::Mutex<std::fs::File>, now: f64, f: f64, t: &str, conf: &[f32], cur: &mut (String, f32)) {
+    use std::io::Write;
+    for (ch, &p) in t.chars().zip(conf) {
+        if ch != ' ' {
+            if cur.0.is_empty() {
+                cur.1 = p;
+            }
+            cur.0.push(ch);
+            cur.1 = cur.1.min(p);
+            continue;
+        }
+        let w = std::mem::take(&mut cur.0);
+        for piece in crate::spots::split_glued(&w) {
+            if let Some(c) = crate::spots::as_callsign(&piece) {
+                let _ = writeln!(log.lock().unwrap(), "{now:.1}\t{:.2}\t{c}\t{:.3}", f / 1e3, cur.1);
+            }
+        }
+    }
 }
 
 impl Channel {
@@ -53,10 +87,13 @@ impl Channel {
     /// this kept nearly all of the network's extra stations and dropped
     /// most of its misreads (spots of one decoder alone: 62% / 55% of RBN's
     /// stations, both with this check: 69%, at nearly the classic precision).
-    fn feed_nn(&mut self, txt: &str, frame: u64, respot: u64) -> Vec<Candidate> {
+    fn feed_nn(&mut self, txt: &str, conf: Option<&[f32]>, frame: u64, respot: u64) -> Vec<Candidate> {
         let mut out = Vec::new();
-        for c in self.nn_calls.feed(txt, frame, respot) {
-            let confirmed = self.dec.text.split(' ').any(|w| w == c.call);
+        for c in self.nn_calls.feed_conf(txt, conf, frame, respot) {
+            // The classic reading must have the same word and must not
+            // prefer a variant of it (YO4N on a channel that mostly reads
+            // YO4NF).
+            let confirmed = self.dec.text.split(' ').any(|w| w == c.call) && !self.calls.shadowed(&c.call);
             if confirmed && !self.calls.recently_spotted(&c.call, frame, respot) {
                 self.calls.mark_spotted(&c.call, frame);
                 out.push(c);
@@ -306,6 +343,8 @@ impl Analyzer {
             let z = self.bin_value(bin);
             let level = self.channels[i].dec.level_db();
             let nn_in = self.neural.is_some().then(|| self.nn_input_capped(bin, level));
+            let log_freq = conf_log().map(|_| self.refined_freq(bin));
+            let now = if log_freq.is_some() { self.time_now() } else { 0.0 };
             let ch = &mut self.channels[i];
             if self.score[ch.bin] < IDLE_SCORE {
                 ch.idle += 1;
@@ -328,9 +367,12 @@ impl Analyzer {
                 if retire {
                     st.flush(m);
                 }
-                let t = st.take_new();
+                let (t, conf) = st.take_new_conf();
+                if let (Some(f), Some(log)) = (log_freq, conf_log()) {
+                    log_words(log, now, f, &t, &conf, &mut ch.log_word);
+                }
                 if !t.is_empty() {
-                    cands.extend(ch.feed_nn(&t, self.frame, respot));
+                    cands.extend(ch.feed_nn(&t, Some(&conf), self.frame, respot));
                 }
             }
             for c in cands {
@@ -413,8 +455,8 @@ impl Analyzer {
         for c in gone.iter_mut() {
             if let (Some(st), Some(m)) = (c.nn.as_mut(), self.neural.as_ref()) {
                 st.flush(m);
-                let t = st.take_new();
-                for call in c.feed_nn(&t, self.frame, (self.fr * 600.0) as u64) {
+                let (t, conf) = st.take_new_conf();
+                for call in c.feed_nn(&t, Some(&conf), self.frame, (self.fr * 600.0) as u64) {
                     new_spots.push((c.bin, call, c.dec.snr_db(), c.dec.wpm()));
                 }
             }
@@ -464,6 +506,7 @@ impl Analyzer {
                 nn: self.neural.as_ref().map(|_| neural::Stream::new()),
                 calls: CallTracker::default(),
                 nn_calls: CallTracker::default(),
+                log_word: (String::new(), 1.0),
                 idle: 0,
             });
             self.next_id += 1;
@@ -527,8 +570,8 @@ impl Analyzer {
             let _ = ch.calls.feed(&t, self.frame, u64::MAX);
             if let (Some(st), Some(m)) = (ch.nn.as_mut(), self.neural.as_ref()) {
                 st.finish(m);
-                let t = st.take_new();
-                let _ = ch.feed_nn(&t, self.frame, u64::MAX);
+                let (t, conf) = st.take_new_conf();
+                let _ = ch.feed_nn(&t, Some(&conf), self.frame, u64::MAX);
             }
         }
         if self.neural.is_some() && std::env::var_os("SKIMMER_NN_STATS").is_some() {
