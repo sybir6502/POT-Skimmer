@@ -16,7 +16,9 @@ through a built-in DX cluster node.
 > decoding chain work, HF needs direct sampling or an upconverter); see
 > [RTL-SDR](#rtl-sdr). A **transceiver** can be used through its USB audio,
 > with the dial frequency and mode read over CAT (tested with a Yaesu FTX-1);
-> see [Audio from a transceiver](#audio-from-a-transceiver). Support for more SDR devices is in
+> see [Audio from a transceiver](#audio-from-a-transceiver). The **Hermes Lite 2**
+> works over Ethernet (tested with gateware 73.2, receive only); see
+> [Hermes Lite 2](#hermes-lite-2). Support for more SDR devices is in
 > progress. Until then, other receivers that can stream IQ samples to stdout
 > may work through `--source stdin` (see [Other sources](#other-sources)), but
 > they have not been tested.
@@ -153,6 +155,30 @@ target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-g
 `--rtl-gain` is the gain in dB (0–50, default 40, 0 = automatic). The dongle
 delivers 8-bit samples, so its dynamic range is smaller than the HackRF's;
 lower the gain if strong signals produce spurious channels.
+
+### Hermes Lite 2
+
+The Hermes Lite 2 is used directly over the network (openHPSDR protocol 1,
+UDP port 1024); no extra program is needed. By default the radio is found by
+a broadcast on the local networks; give its address with `--hl2-addr` if it
+is on another subnet.
+
+```sh
+target/release/skimmer --source hl2 --freq 7020
+target/release/skimmer --source hl2 --freq 14030 --span 200 --hl2-gain 10
+target/release/skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
+```
+
+* `--hl2-gain` is the LNA gain in dB (-12 to 48, default 20). Lower it if
+  strong signals produce spurious channels.
+* The sample rate is picked from the width (48, 96, 192 or 384 kHz); `--rate`
+  with one of these values forces it. Widths up to about 300 kHz are possible.
+* The open-collector outputs are set by band for the **N2ADR filter board**
+  (low-pass filter and the 3 MHz high-pass); `--hl2-no-filters` leaves them off.
+* Only receiver 1 is used. The skimmer never keys the radio: MOX stays off and
+  the TX drive level at 0.
+* Only one program can receive from the radio at a time; if it is busy, close
+  the other program (SparkSDR, Quisk, …) first.
 
 ### Audio from a transceiver
 

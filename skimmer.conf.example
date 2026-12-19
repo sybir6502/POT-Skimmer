@@ -15,7 +15,7 @@ grid = KO02MF
 # Language: en, pl, it, de, es, uk, hr
 # lang = pl
 
-# Receiver: hackrf, rsp1, rtlsdr, audio, file, stdin
+# Receiver: hackrf, rsp1, rtlsdr, hl2, audio, file, stdin
 # source = hackrf
 # freq = 7020
 # span = 50
@@ -29,6 +29,11 @@ grid = KO02MF
 # rtl-gain = 40
 # rtl-direct = 0
 # upconverter = 0
+
+# Hermes Lite 2
+# hl2-addr = auto
+# hl2-gain = 20
+# hl2-no-filters = false
 
 # Transceiver audio
 # audio-device = auto

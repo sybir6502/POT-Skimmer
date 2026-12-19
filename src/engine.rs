@@ -93,6 +93,8 @@ impl Engine {
                 let t = cfg.band_center_hz + cfg.lo_offset_hz;
                 (t, t)
             }
+            // Digital down-converter in the radio: no DC spike, tune to the centre.
+            SourceKind::Hl2(_) => (cfg.band_center_hz, cfg.band_center_hz),
             _ => (cfg.input_center_hz, cfg.input_center_hz),
         };
         let shift = cfg.band_center_hz - input_center;

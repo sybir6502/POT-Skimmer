@@ -1,4 +1,4 @@
-//! IQ sample sources: HackRF (via hackrf_transfer), file, stdin.
+//! IQ sample sources: HackRF (via hackrf_transfer), Hermes Lite 2 (UDP), file, stdin.
 
 use crate::i18n::{t, tf, M};
 use anyhow::{Context, Result};
@@ -85,6 +85,8 @@ pub enum SourceKind {
     /// Audio from a transceiver through `arecord` (48 kHz mono), with optional
     /// CAT control for the dial frequency and mode.
     Audio { device: String, cat: Option<String>, baud: u32, cat_protocol: String, manual: crate::cat::RigState },
+    /// Hermes Lite 2 over Ethernet (openHPSDR protocol 1); delivers cf32.
+    Hl2(crate::hl2::Hl2Config),
     File { path: PathBuf, realtime: bool, looping: bool },
     Stdin,
 }
@@ -97,7 +99,7 @@ pub struct OpenSource {
 impl SourceKind {
     /// Live hardware source (tuned by us, must never be blocked).
     pub fn is_hardware(&self) -> bool {
-        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. } | SourceKind::Audio { .. })
+        matches!(self, SourceKind::Hackrf { .. } | SourceKind::Rsp1 { .. } | SourceKind::RtlSdr { .. } | SourceKind::Audio { .. } | SourceKind::Hl2(_))
     }
 }
 
@@ -200,6 +202,11 @@ pub fn open(kind: &SourceKind, rate: f64, tune_hz: f64) -> Result<OpenSource> {
                 .context(t(M::ErrArecordSpawn))?;
             let stdout = child.stdout.take().unwrap();
             Ok(OpenSource { reader: Box::new(stdout), child: Some(child) })
+        }
+        SourceKind::Hl2(cfg) => {
+            let (reader, dev) = crate::hl2::open(cfg, rate, tune_hz)?;
+            eprintln!("HL2: {}", dev.describe());
+            Ok(OpenSource { reader: Box::new(reader), child: None })
         }
         SourceKind::File { path, .. } => {
             let f = std::fs::File::open(path)

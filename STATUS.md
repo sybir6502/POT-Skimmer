@@ -65,6 +65,17 @@ znakiem, powstają błędne spoty typu `VE5MCQ`. W treningu każdy przykład by�
 jednym nadaniem, więc długiej przerwy oznaczonej spacją sieć nie widziała.
 Poprawka: `--join` (pary nadań z 0,5–3 s szumu między nimi, etykieta ze spacją).
 
+### Hermes Lite 2 (`--source hl2`)
+
+* Moduł `src/hl2.rs`: wykrywanie rozgłoszeniem UDP, protokół 1, tylko odbiór
+  (MOX nigdy nie ustawiany, drive 0), wzmocnienie LNA, filtry N2ADR według pasma.
+* Sprawdzone z prawdziwym HL2 (gateware 73.2, 192.168.1.21) na 40 m: decode
+  i GUI czytają stacje. I/Q z radia jest lustrzane względem pozostałych źródeł,
+  dlatego jest sprzęgane (sprawdzone przestrojeniem o 3 kHz: stacje zostają
+  na swoich częstotliwościach).
+* Niesprawdzone: filtry N2ADR (zgodność bitów OC z Quiskiem), inne pasma,
+  Windows, szerokości > 50 kHz.
+
 ### Windows
 
 * Program kompiluje się i działa na Windows dla źródeł IQ (commit `0fbf3ab`);
@@ -112,10 +123,8 @@ Plan: modele `RC_` uruchomić w innej lokalizacji z Hermes Lite 2 i dobrą
 anteną, równolegle z klasycznym dekoderem, i porównać spoty z tym, co
 w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
 
-* **Blokada:** skimmer nie ma źródła dla Hermes Lite 2 (protokół openHPSDR
-  przez Ethernet). Możliwości: `--source stdin` z programem, który wypisuje IQ
-  z HL2 na stdout (np. SoapySDR z modułem HPSDR i `rx_sdr`), albo własne
-  źródło `hl2` w `src/source.rs`. Do sprawdzenia przed wyjazdem.
+* Źródło dla HL2 jest gotowe: `--source hl2` (zob. wyżej „Hermes Lite 2”).
+  Przed wyjazdem sprawdzić na docelowym paśmie i z płytką filtrów N2ADR.
 * Do porównania z RBN: zapisywać spoty z obu dekoderów z czasem
   (klaster DX skimmera, port 7300) i pobrać spoty RBN z tego samego okresu.
 

@@ -169,6 +169,8 @@ impl App {
                     || r.rtl_gain != self.args.rtl_gain
                     || r.rtl_direct != self.args.rtl_direct
                     || r.upconverter != self.args.upconverter
+                    || r.hl2_addr != self.args.hl2_addr
+                    || r.hl2_gain != self.args.hl2_gain
                     || r.audio_device != self.args.audio_device
                     || r.cat != self.args.cat
                     || r.cat_protocol != self.args.cat_protocol
@@ -189,6 +191,7 @@ impl App {
                     SourceArg::Hackrf => "HackRF",
                     SourceArg::Rsp1 => "RSP1",
                     SourceArg::Rtlsdr => "RTL-SDR",
+                    SourceArg::Hl2 => "Hermes Lite 2",
                     SourceArg::Audio => t(M::SrcAudio),
                     SourceArg::File => t(M::SrcFile),
                     SourceArg::Stdin => "stdin",
@@ -197,6 +200,7 @@ impl App {
                     ui.selectable_value(&mut self.args.source, SourceArg::Hackrf, "HackRF");
                     ui.selectable_value(&mut self.args.source, SourceArg::Rsp1, "RSP1");
                     ui.selectable_value(&mut self.args.source, SourceArg::Rtlsdr, "RTL-SDR");
+                    ui.selectable_value(&mut self.args.source, SourceArg::Hl2, "Hermes Lite 2");
                     ui.selectable_value(&mut self.args.source, SourceArg::Audio, t(M::SrcAudio));
                     ui.selectable_value(&mut self.args.source, SourceArg::File, t(M::SrcFile));
                 });
@@ -266,6 +270,13 @@ impl App {
                     });
                 ui.label(t(M::Upconverter));
                 ui.add(egui::DragValue::new(&mut self.args.upconverter).speed(100.0).range(0.0..=2_000_000.0));
+            }
+            if self.args.source == SourceArg::Hl2 {
+                ui.separator();
+                ui.label(t(M::Gain));
+                ui.add(egui::Slider::new(&mut self.args.hl2_gain, -12..=48));
+                ui.label(t(M::Hl2Address));
+                ui.add(egui::TextEdit::singleline(&mut self.args.hl2_addr).desired_width(110.0));
             }
             if self.args.source == SourceArg::Audio {
                 ui.separator();

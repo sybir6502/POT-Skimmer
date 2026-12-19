@@ -9,6 +9,7 @@ mod decoder;
 mod neural;
 mod dsp;
 mod engine;
+mod hl2;
 mod siggen;
 mod gui;
 mod morse;
@@ -70,6 +71,7 @@ pub enum SourceArg {
     Hackrf,
     Rsp1,
     Rtlsdr,
+    Hl2,
     Audio,
     File,
     Stdin,
@@ -119,6 +121,15 @@ pub struct RunArgs {
     /// RTL-SDR: upconverter frequency [kHz], e.g. 125000 for Ham It Up (0 = none)
     #[arg(long, default_value_t = 0.0)]
     pub upconverter: f64,
+    /// Hermes Lite 2: IP address of the radio (auto = find it on the local network)
+    #[arg(long, default_value = "auto")]
+    pub hl2_addr: String,
+    /// Hermes Lite 2: LNA gain in dB (-12 to 48)
+    #[arg(long, default_value_t = 20, allow_hyphen_values = true, value_parser = clap::value_parser!(i32).range(-12..=48))]
+    pub hl2_gain: i32,
+    /// Hermes Lite 2: do not switch the N2ADR filter board by band
+    #[arg(long)]
+    pub hl2_no_filters: bool,
     /// Audio: capture device (ALSA name, e.g. plughw:CARD=Device,DEV=0; auto = first USB sound card)
     #[arg(long, default_value = "auto")]
     pub audio_device: String,
@@ -197,6 +208,11 @@ impl RunArgs {
                 direct: self.rtl_direct,
                 upconverter_hz: self.upconverter * 1e3,
             },
+            SourceArg::Hl2 => SourceKind::Hl2(hl2::Hl2Config {
+                addr: self.hl2_addr.clone(),
+                gain: self.hl2_gain,
+                n2adr: !self.hl2_no_filters,
+            }),
             SourceArg::Audio => SourceKind::Audio {
                 device: self.audio_device.clone(),
                 cat: Some(self.cat.clone()),
@@ -224,10 +240,14 @@ impl RunArgs {
                 SourceArg::Hackrf => SampleFormat::S8,
                 SourceArg::Rsp1 => SampleFormat::Cs16,
                 SourceArg::Rtlsdr => SampleFormat::U8,
+                SourceArg::Hl2 => SampleFormat::Cf32,
                 SourceArg::Audio => SampleFormat::S16mono,
                 _ => self.format,
             },
-            rate: self.rate,
+            rate: match self.source {
+                SourceArg::Hl2 => hl2::pick_rate(self.rate, self.span * 1e3),
+                _ => self.rate,
+            },
             band_center_hz: self.freq * 1e3,
             span_hz: self.span * 1e3,
             input_center_hz: self.input_center.unwrap_or(self.freq) * 1e3,
@@ -498,6 +518,9 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "rtl_gain" => M::ArgRtlGain,
             "rtl_direct" => M::ArgRtlDirect,
             "upconverter" => M::ArgUpconverter,
+            "hl2_addr" => M::ArgHl2Addr,
+            "hl2_gain" => M::ArgHl2Gain,
+            "hl2_no_filters" => M::ArgHl2NoFilters,
             "audio_device" => M::ArgAudioDevice,
             "audio_mode" => M::ArgAudioMode,
             "cw_pitch" => M::ArgCwPitch,
@@ -675,7 +698,7 @@ fn decode(r: RunArgs) -> Result<()> {
     let engine = Engine::start(cfg, shared.clone(), Some(stx))?;
     set_segment(&shared.lock().unwrap());
     eprintln!("{}", shared.lock().unwrap().status);
-    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr | SourceArg::Audio);
+    let live = matches!(r.source, SourceArg::Hackrf | SourceArg::Rsp1 | SourceArg::Rtlsdr | SourceArg::Hl2 | SourceArg::Audio);
     if live {
         // Live: print a channel summary every 10 s until Ctrl-C.
         loop {

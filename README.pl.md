@@ -16,7 +16,9 @@ DX cluster.
 > dekodowania działają, KF wymaga próbkowania bezpośredniego lub konwertera);
 > zob. [RTL-SDR](#rtl-sdr). Można też użyć **radia (transceivera)** przez jego
 > audio USB, z odczytem częstotliwości i trybu przez CAT (testowane z Yaesu
-> FTX-1); zob. [Audio z radia](#audio-z-radia). Trwają prace nad obsługą kolejnych
+> FTX-1); zob. [Audio z radia](#audio-z-radia). **Hermes Lite 2** działa przez
+> Ethernet (testowane z gateware 73.2, tylko odbiór); zob.
+> [Hermes Lite 2](#hermes-lite-2). Trwają prace nad obsługą kolejnych
 > urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
 > IQ na stdout, mogą działać przez `--source stdin` (zob.
 > [Inne źródła](#inne-źródła)), ale nie były testowane.
@@ -154,6 +156,30 @@ target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-g
 `--rtl-gain` to wzmocnienie w dB (0–50, domyślnie 40, 0 = automatyczne).
 Odbiornik daje próbki 8-bitowe, więc ma mniejszą dynamikę niż HackRF; jeśli
 silne sygnały tworzą fałszywe kanały, zmniejsz wzmocnienie.
+
+### Hermes Lite 2
+
+Hermes Lite 2 jest obsługiwane bezpośrednio przez sieć (openHPSDR protokół 1,
+port UDP 1024); żaden dodatkowy program nie jest potrzebny. Domyślnie radio
+jest wyszukiwane rozgłoszeniem w sieciach lokalnych; jeśli jest w innej
+podsieci, podaj jego adres w `--hl2-addr`.
+
+```sh
+target/release/skimmer --source hl2 --freq 7020
+target/release/skimmer --source hl2 --freq 14030 --span 200 --hl2-gain 10
+target/release/skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
+```
+
+* `--hl2-gain` to wzmocnienie LNA w dB (od -12 do 48, domyślnie 20). Zmniejsz
+  je, jeśli silne sygnały dają fałszywe kanały.
+* Częstotliwość próbkowania jest dobierana do szerokości (48, 96, 192 lub
+  384 kHz); `--rate` z jedną z tych wartości ją wymusza. Szerokość do ok. 300 kHz.
+* Wyjścia open collector są ustawiane według pasma dla **płytki filtrów N2ADR**
+  (filtr dolnoprzepustowy i górnoprzepustowy 3 MHz); `--hl2-no-filters` je wyłącza.
+* Używany jest tylko odbiornik 1. Skimmer nigdy nie kluczuje radia: MOX jest
+  wyłączony, a poziom wysterowania TX wynosi 0.
+* Z radia może naraz odbierać tylko jeden program; jeśli jest zajęte, najpierw
+  zamknij inny program (SparkSDR, Quisk, …).
 
 ### Audio z radia
 
