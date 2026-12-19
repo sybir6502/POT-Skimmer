@@ -80,6 +80,28 @@ Poprawka: `--join` (pary nadań z 0,5–3 s szumu między nimi, etykieta ze spac
   `model_join_big.cwnn` na komputerze treningowym. Potem: sprawdzić, czy
   `KCQ` zniknęło, i powtórzyć `skimmer bench --seed 7` (IQ i audio).
 
+## Modele: nazwy i obieg
+
+* Modele nie trafiają do repozytorium (`*.cwnn` i `*.checkpoint` są
+  w `.gitignore`). Wybrany, gotowy model dołączamy do release.
+* Obiecujące modele po treningu dostają prefiks `RC_` w nazwie pliku (np.
+  `RC_model_join_big.cwnn`). Pliki `RC_` przenosimy przez Google Drive na
+  stanowisko testowe.
+* Checkpointy (do wznawiania treningu) przenosimy poza GitHubem.
+
+## Test w terenie: Hermes Lite 2 i RBN
+
+Plan: modele `RC_` uruchomić w innej lokalizacji z Hermes Lite 2 i dobrą
+anteną, równolegle z klasycznym dekoderem, i porównać spoty z tym, co
+w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
+
+* **Blokada:** skimmer nie ma źródła dla Hermes Lite 2 (protokół openHPSDR
+  przez Ethernet). Możliwości: `--source stdin` z programem, który wypisuje IQ
+  z HL2 na stdout (np. SoapySDR z modułem HPSDR i `rx_sdr`), albo własne
+  źródło `hl2` w `src/source.rs`. Do sprawdzenia przed wyjazdem.
+* Do porównania z RBN: zapisywać spoty z obu dekoderów z czasem
+  (klaster DX skimmera, port 7300) i pobrać spoty RBN z tego samego okresu.
+
 ## Zadania na przyszłość
 
 1. **Błędne spoty z sieci.** Po douczeniu z `--join` porównać liczbę błędnych

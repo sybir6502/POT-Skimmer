@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 # IQ recordings
 *.iq
+
+# neural decoder models and training checkpoints (published as release assets)
+*.cwnn
+*.checkpoint
