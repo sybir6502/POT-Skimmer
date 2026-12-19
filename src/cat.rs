@@ -197,6 +197,7 @@ impl Cat {
 
 /// Lower DTR and RTS right after opening, so a port that keys the
 /// transmitter on one of these lines does not stay in transmit.
+#[cfg(unix)]
 fn drop_dtr_rts(port: &std::fs::File) {
     use std::os::fd::AsRawFd;
     let bits: libc::c_int = libc::TIOCM_DTR | libc::TIOCM_RTS;
@@ -205,6 +206,11 @@ fn drop_dtr_rts(port: &std::fs::File) {
         libc::ioctl(port.as_raw_fd(), libc::TIOCMBIC, &bits);
     }
 }
+
+/// CAT is not supported on Windows (serial ports are set up with `stty`);
+/// this keeps the program building there for the other sources.
+#[cfg(not(unix))]
+fn drop_dtr_rts(_port: &std::fs::File) {}
 
 fn parse_yaesu(r: &str) -> Option<RigState> {
     let mut dial = None;
