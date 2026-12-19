@@ -20,6 +20,9 @@ DX cluster.
 > urządzeń SDR. Do tego czasu inne odbiorniki, które potrafią wysyłać próbki
 > IQ na stdout, mogą działać przez `--source stdin` (zob.
 > [Inne źródła](#inne-źródła)), ale nie były testowane.
+>
+> **Windows:** wersja dla Windows działa tylko ze źródłami IQ (plik, stdin,
+> HackRF, RTL-SDR); zob. [Windows](#windows).
 
 ## Wymagania
 
@@ -33,6 +36,34 @@ DX cluster.
 
 ```sh
 cargo build --release
+```
+
+### Windows
+
+Program buduje się i działa także na Windows 10/11 (x86_64), tym samym
+poleceniem; gotowy `skimmer.exe` można też pobrać ze strony
+[Releases](https://github.com/sybir6502/skimmer/releases). Plik, który nie
+wymaga zainstalowanego runtime'u Visual C++, buduje się tak:
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build --release
+```
+
+Na Windows działają tylko źródła IQ:
+
+* `--source file` i `--source stdin` (zob. [Inne źródła](#inne-źródła)),
+* `--source hackrf` i `--source rtlsdr`, jeśli `hackrf_transfer.exe` lub
+  `rtl_sdr.exe` jest w `PATH` (jeszcze nietestowane na Windows).
+
+Audio z radia (`--source audio`), CAT i SDRplay RSP1 wymagają narzędzi
+linuksowych (`arecord`, `stty`, `miri_sdr`) i nie są dostępne. Generator
+sygnału testowego, `skimmer bench`, `skimmer dataset`, DX cluster i dekoder
+neuronowy działają tak samo jak na Linuksie. Szybki test bez odbiornika:
+
+```powershell
+skimmer gen --seconds 60 -o test.iq
+skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
 ```
 
 ## Uruchomienie
