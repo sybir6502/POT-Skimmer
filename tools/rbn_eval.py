@@ -89,7 +89,7 @@ def main():
         f = st.median(r[1] for r in rs)
         sps = {r[0] for r in rs if abs(r[1] - f) <= FTOL}
         near = {s for s in sps if near_rx.match(s)}
-        stations[call] = dict(f=f, n=len(sps), near=len(near),
+        stations[call] = dict(f=f, fs=sorted({r[1] for r in rs}), n=len(sps), near=len(near),
                               snr=st.median(r[2] for r in rs if r[0] in near) if near else None)
     confirmed = {c: s for c, s in stations.items() if s["n"] >= 2}
     nearby = {c: s for c, s in confirmed.items() if s["near"] >= 2}
@@ -103,11 +103,11 @@ def main():
     verdict = {}
     for call, os_ in ours.items():
         f = st.median(o[0] for o in os_)
-        # Contest stations CQ on their own frequency and call others on
-        # theirs: any of our frequencies may match the RBN one.
-        hit = call in confirmed and any(abs(confirmed[call]["f"] - o[0]) <= FTOL + 0.5 for o in os_)
+        # Contest stations CQ on their own frequency, call others on theirs
+        # and move: any of our frequencies may match any RBN one.
+        hit = call in confirmed and any(abs(rf - o[0]) <= FTOL + 0.5 for o in os_ for rf in confirmed[call]["fs"])
         if hit:
-            f = min((o[0] for o in os_), key=lambda x: abs(x - confirmed[call]["f"]))
+            f = min((o[0] for o in os_), key=lambda x: min(abs(x - rf) for rf in confirmed[call]["fs"]))
         others = ",".join(sorted(c for c, s in confirmed.items() if abs(s["f"] - f) <= FTOL and c != call))
         if hit:
             v = "correct"
