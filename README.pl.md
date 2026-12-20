@@ -268,6 +268,36 @@ Tryb terminalowy (bez okna): spoty na stdout, węzeł DX cluster na porcie 7300:
 target/release/pot-skimmer decode --freq 7020 --mycall SP5XYZ
 ```
 
+### Praca bez nadzoru
+
+Skimmer przy radiu może działać jako usługa użytkownika systemd z
+`pot-skimmer decode` i ustawieniami w pliku konfiguracyjnym. Gdy odbiornik
+przestaje przysyłać dane (radio wyłączone lub nieosiągalne, SDR odłączony),
+program kończy się z błędem, a `Restart=always` uruchamia go ponownie, gdy
+odbiornik wróci:
+
+```ini
+# ~/.config/systemd/user/pot-skimmer.service
+[Unit]
+Description=POT-Skimmer
+After=network-online.target
+
+[Service]
+ExecStart=%h/pot-skimmer/target/release/pot-skimmer decode
+Restart=always
+RestartSec=20
+StandardOutput=append:%h/pot-skimmer/spots.log
+StandardError=append:%h/pot-skimmer/pot-skimmer.log
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now pot-skimmer
+sudo loginctl enable-linger $USER   # start przy uruchomieniu, bez logowania
+```
+
 ## Wbudowany DX cluster
 
 Program uruchamia węzeł DX cluster (telnet, domyślnie port 7300; zmiana przez

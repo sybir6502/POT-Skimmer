@@ -267,6 +267,36 @@ Terminal mode (no window): spots on stdout, DX cluster node on port 7300:
 target/release/pot-skimmer decode --freq 7020 --mycall SP5XYZ
 ```
 
+### Running unattended
+
+A skimmer next to the radio can run as a systemd user service with
+`pot-skimmer decode` and its settings in the configuration file. When the
+receiver stops sending (the radio is switched off or unreachable, the SDR is
+unplugged) the program exits with an error, so `Restart=always` starts it
+again once the receiver is back:
+
+```ini
+# ~/.config/systemd/user/pot-skimmer.service
+[Unit]
+Description=POT-Skimmer
+After=network-online.target
+
+[Service]
+ExecStart=%h/pot-skimmer/target/release/pot-skimmer decode
+Restart=always
+RestartSec=20
+StandardOutput=append:%h/pot-skimmer/spots.log
+StandardError=append:%h/pot-skimmer/pot-skimmer.log
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now pot-skimmer
+sudo loginctl enable-linger $USER   # start at boot, without logging in
+```
+
 ## Built-in DX cluster
 
 The program runs a DX cluster node (telnet, port 7300 by default; change it
