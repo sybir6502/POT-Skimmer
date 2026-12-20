@@ -812,6 +812,15 @@ fn decode(r: RunArgs) -> Result<()> {
                 let _ = printer.join();
                 return Ok(());
             }
+            // The receiver went away (HL2 unreachable, SDR unplugged): exit
+            // with an error so that a service manager starts us again,
+            // instead of running on without input.
+            if shared.lock().unwrap().finished {
+                let status = shared.lock().unwrap().status.clone();
+                engine.stop();
+                let _ = printer.join();
+                anyhow::bail!("input stopped: {status}");
+            }
             ticks += 1;
             if ticks % 100 != 0 {
                 continue;
