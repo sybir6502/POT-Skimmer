@@ -277,11 +277,48 @@ Sprawdzone i odrzucone (bez zysku na nagraniach):
   wynik między pokryciem a trafnością (6 min: 87% / 65% przy sile 4), nie
   poprawia obu; zostaje parametrem (`SKIMMER_BAYES`, pola 7–8), domyślnie 0.
 
+### Viterbi na ramkach (2026-12-20)
+
+Dekoder bayesowski czyta teraz obwiednię ramka po ramce zamiast odcinków
+z progu (`SKIMMER_BAYES_FRAMES=0` przywraca odcinki). Dla ramki: logarytm
+ilorazu wiarygodności „nośna w szumie” (rozkład Rice'a, mieszanina poziomów
+1 / 0,5 / 0,25 sygnału z wagami 0,85 / 0,12 / 0,03 na zaniki) do „sam szum”,
+obcięty do ±8 i podzielony przez długość uśredniania (ramki skorelowane),
+waga 3. Hipoteza zmienia stan klucza z wyprzedzeniem 3 ramek, kara 1 za
+zmianę; poniżej 4 dB sygnał/szum ramka liczy się jako przerwa. Hipotezy bez
+alokacji (krótkie bufory w miejscu Stringów): 6 min w 68 s zamiast 145 s,
+2 h w 35 min (0,29 czasu rzeczywistego).
+
+| | klasyczny | bayes (odcinki) | bayes (ramki) |
+|---|---|---|---|
+| bench seed 7, zgłoszone / CER | 44,1% / 49,2% | 49,0% / 50,9% | 48,5% / 47,7% |
+| 6 min, tylko CQ: trafność / pokrycie | 89% / 57% | 95% / 55% | 92% / 60% |
+| 30 min, wszystkie (nowa ocena) | 90% / 60% | 92% / 61% | 85% / 65% |
+| 30 min, tylko CQ | 94% / 59% | 94% / 59% | 91% / 64% |
+| 2 h, wszystkie (nowa ocena) | 87% / 48% | 90% / 47% | 88% / 51% |
+
+Niższa trafność to głównie prawdziwe stacje wołające (np. „HA4FY 5NN 28”),
+których RBN nie zgłasza; z 11 nieznanych znaków w 30 min tylko T7X (DM7X)
+był pomyłką. Ranking wśród 47 pobliskich skimmerów RBN (30 min, ta sama
+miara): 18. miejsce, mediana 60%, najlepsze OK2PMU 78% i S53A 76%.
+
+Ocena `rbn_eval.py` poprawiona: stacja zmieniająca częstotliwość pasuje do
+każdej swojej częstotliwości z RBN (wcześniej tylko do mediany).
+
+Brakujące stacje (30 min, 50 ze 143): 15 za słabych w naszym nagraniu
+(< 15 dB w 47 Hz; antena i QTH), ok. 7 przekłamanych przez RBN (HB9N zamiast
+HB9NE, G0DLA zamiast BG0DLA…), ok. 28 z sygnałem — część to wołający, których
+nie zgłaszamy bez kontekstu CQ.
+
+Sprawdzone i odrzucone: obniżenie progu squelch klasycznego dekodera (6 → 3
+dB) — więcej słabych odczytów, ale gorszy CER i mniej zgłoszonych; wyższy
+próg pewności dla ramek (0,7–0,95) — trafność rośnie wolniej, niż spada
+pokrycie.
+
 ## Zadania na przyszłość
 
-0. **Przód dekodera (pokrycie):** Viterbi na ramkach bez progu (prawdopodobieństwo
-   „klucz wciśnięty” dla każdej ramki, model długości jak w `bayes.rs`) dla
-   słabych sygnałów; odejmowanie silnych sąsiadów (jak w dekoderach FT8).
+0. **Przód dekodera (pokrycie):** odejmowanie silnych sąsiadów (jak
+   w dekoderach FT8); wołający zgłaszani jako CQ (wymóg RBN).
 1. **Douczenie sieci:** wolne tempo, dane bliższe prawdziwemu pasmu; plan
    w `train/DOUCZENIE.md`. (Błędne spoty z sieci: rozwiązane potwierdzaniem
    przez klasyczny dekoder, zob. wyżej.)

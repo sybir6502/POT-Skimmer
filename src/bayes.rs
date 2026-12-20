@@ -22,7 +22,18 @@
 
 use crate::morse;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
+
+/// One analysis frame for the frame-level (threshold-free) mode: envelope,
+/// noise and signal level (dB) and the length of the averaging window.
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub x: f32,
+    pub n: f32,
+    pub s: f32,
+    pub len: f32,
+}
 
 /// One raw mark (`on`) or space from the slicer.
 #[derive(Clone, Copy, Debug)]
@@ -35,27 +46,89 @@ pub struct Seg {
     pub margin: f32,
 }
 
-#[derive(Clone)]
+/// A short ASCII string kept inline, so hypotheses copy without allocating.
+#[derive(Clone, Copy)]
+struct Small<const N: usize> {
+    len: u8,
+    buf: [u8; N],
+}
+
+impl<const N: usize> Default for Small<N> {
+    fn default() -> Self {
+        Small { len: 0, buf: [0; N] }
+    }
+}
+
+impl<const N: usize> Small<N> {
+    /// Appends an ASCII character; a full buffer drops it.
+    fn push(&mut self, c: char) {
+        if (self.len as usize) < N && c.is_ascii() {
+            self.buf[self.len as usize] = c as u8;
+            self.len += 1;
+        }
+    }
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+    fn drain_front(&mut self, n: usize) {
+        let n = n.min(self.len as usize);
+        self.buf.copy_within(n..self.len as usize, 0);
+        self.len -= n as u8;
+    }
+}
+
+impl<const N: usize> std::ops::Deref for Small<N> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        // only ASCII is ever stored
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Hash for Small<N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.buf[..self.len as usize].hash(state);
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Hyp {
     /// Log probability, relative to the best hypothesis.
     score: f32,
     /// Dot length (frames).
     dot: f32,
     /// Elements of the character in progress.
-    code: String,
+    code: Small<8>,
     /// Mark not yet classified (waits for the following space).
     mark: Option<f32>,
     /// Space accumulated since that mark (noise blips included).
     space: f32,
     /// Text not yet committed.
-    pending: String,
+    pending: Small<32>,
     /// This sender's character gap in dots (3 by the book; some stretch it).
     cgap: f32,
     /// The word in progress (committed or not).
-    word: String,
+    word: Small<16>,
+    /// Frame mode: key state and frames spent in it.
+    on: bool,
+    run: f32,
 }
 
 impl Hyp {
+    /// Hypotheses with equal keys only differ slightly in speed or timing;
+    /// the less likely one is dropped.
+    fn key(&self) -> u64 {
+        let run = if self.on || self.run < 8.0 * self.dot { (self.run / self.dot * 4.0) as i64 } else { -1 };
+        let mark = self.mark.map_or(-1, |m| (m / self.dot * 4.0) as i64);
+        let mut k = std::hash::DefaultHasher::new();
+        (&self.code, &self.pending).hash(&mut k);
+        let mut v = k.finish();
+        for x in [mark, (self.dot.ln() * 25.0) as i64, self.on as i64, run] {
+            v = (v.rotate_left(5) ^ x as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+        v
+    }
+
     fn push_char(&mut self, c: char) {
         self.pending.push(c);
         self.word.push(c);
@@ -77,7 +150,12 @@ impl Hyp {
 }
 
 const BEAM: usize = 48;
-/// Tunable parameters (SKIMMER_BAYES="sig_mark,sig_gap,margin0,margin_k,word_pen,fade_pen").
+/// Frame mode: only hypotheses within this of the best may change state.
+const SPAWN_SPAN: f32 = 12.0;
+/// Hypotheses this much less likely than the best are dropped.
+const SCORE_SPAN: f32 = 30.0;
+/// Tunable parameters (SKIMMER_BAYES="sig_mark,sig_gap,margin0,margin_k,
+/// word_pen,fade_pen,scp_bonus,scp_pen,llr_w,llr_clip,toggle_pen,squelch").
 struct Par {
     sig_mark: f32,
     sig_gap: f32,
@@ -87,6 +165,10 @@ struct Par {
     fade_pen: f32,
     scp_bonus: f32,
     scp_pen: f32,
+    llr_w: f32,
+    llr_clip: f32,
+    toggle_pen: f32,
+    squelch: f32,
 }
 
 fn par() -> &'static Par {
@@ -97,7 +179,7 @@ fn par() -> &'static Par {
             .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
             .unwrap_or_default();
         let g = |i: usize, d: f32| v.get(i).copied().unwrap_or(d);
-        Par { sig_mark: g(0, 0.38), sig_gap: g(1, 0.32), margin0: g(2, 0.5), margin_k: g(3, 1.5), word_pen: g(4, 0.5), fade_pen: g(5, 3.0), scp_bonus: g(6, 0.0), scp_pen: g(7, 0.0) }
+        Par { sig_mark: g(0, 0.38), sig_gap: g(1, 0.32), margin0: g(2, 0.5), margin_k: g(3, 1.5), word_pen: g(4, 0.5), fade_pen: g(5, 3.0), scp_bonus: g(6, 0.0), scp_pen: g(7, 0.0), llr_w: g(8, 3.0), llr_clip: g(9, 8.0), toggle_pen: g(10, 1.0), squelch: g(11, 4.0) }
     })
 }
 /// Share of probability that must agree before text is committed.
@@ -172,6 +254,50 @@ pub struct BayesDecoder {
     pub text: String,
     new_text: String,
     new_conf: Vec<f32>,
+    /// Frame mode: log-likelihood ratios (key down : key up) of the frames
+    /// not yet processed (look-ahead).
+    look: std::collections::VecDeque<f32>,
+}
+
+/// Frames of look-ahead before a key change is considered.
+const LOOK: usize = 3;
+
+/// Frame mode: decode the envelope frame by frame rather than the slicer's
+/// marks and spaces (SKIMMER_BAYES_FRAMES=0 returns to the latter).
+pub fn frame_mode() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("SKIMMER_BAYES_FRAMES").map_or(true, |v| v != "0"))
+}
+
+/// ln I0(z), the modified Bessel function.
+fn ln_i0(z: f32) -> f32 {
+    if z < 3.0 {
+        let q = z * z / 4.0;
+        (1.0 + q + q * q / 4.0 + q * q * q / 36.0 + q * q * q * q / 576.0).ln()
+    } else {
+        z - 0.5 * (2.0 * std::f32::consts::PI * z).ln() + 1.0 / (8.0 * z)
+    }
+}
+
+/// Carrier power relative to the measured signal level.
+const QSB_LEVELS: [f32; 3] = [1.0, 0.5, 0.25];
+const QSB_PRIOR: [f32; 3] = [0.85, 0.12, 0.03];
+
+/// Log-likelihood ratio of key down against key up for one frame: a carrier
+/// of the measured level in Gaussian noise (Rician envelope) against noise
+/// alone, divided by the number of correlated frames in the average.
+pub fn frame_llr(f: Frame) -> f32 {
+    let p = par();
+    if f.s - f.n < p.squelch {
+        return -p.llr_clip / f.len.max(1.0) * p.llr_w;
+    }
+    let pw = 10f32.powf((f.x - f.n) / 10.0);
+    let snr = (10f32.powf((f.s - f.n) / 10.0) - 1.0).max(0.1);
+    // The carrier's level is not known exactly (QSB): average over a few.
+    let ls = QSB_LEVELS.map(|k| -k * snr + ln_i0(2.0 * (k * snr * pw).sqrt()));
+    let mx = ls.iter().copied().fold(f32::MIN, f32::max);
+    let l = mx + ls.iter().zip(QSB_PRIOR).map(|(v, w)| w * (v - mx).exp()).sum::<f32>().ln();
+    l.clamp(-p.llr_clip, p.llr_clip) / f.len.max(1.0) * p.llr_w
 }
 
 const MAX_TEXT: usize = 4000;
@@ -185,6 +311,7 @@ impl BayesDecoder {
             text: String::new(),
             new_text: String::new(),
             new_conf: Vec::new(),
+            look: std::collections::VecDeque::new(),
         };
         d.reset();
         d
@@ -196,7 +323,7 @@ impl BayesDecoder {
             .iter()
             .map(|w| 1.2 * self.fr / w)
             .chain(keep)
-            .map(|dot| Hyp { score: 0.0, dot, code: String::new(), mark: None, space: 0.0, pending: String::new(), cgap: 3.0, word: String::new() })
+            .map(|dot| Hyp { score: 0.0, dot, code: Small::default(), mark: None, space: 0.0, pending: Small::default(), cgap: 3.0, word: Small::default(), on: false, run: 1e4 })
             .collect();
     }
 
@@ -227,12 +354,15 @@ impl BayesDecoder {
     /// silence ends the word without waiting for the next mark.
     pub fn tick(&mut self, space_run: Option<f32>) {
         let Some(run) = space_run else { return };
+        if !self.look.is_empty() {
+            return; // frame mode ends words itself
+        }
         if self.flushed || run < 7.0 * self.hyps[0].dot.max(0.02 * self.fr) {
             return;
         }
         let mut next = Vec::with_capacity(self.hyps.len());
         for h in &self.hyps {
-            let mut h = h.clone();
+            let mut h = *h;
             h.space += run;
             if let Some(m) = h.mark.take() {
                 let Some(score) = classify_mark(&mut h, m) else { continue };
@@ -259,15 +389,106 @@ impl BayesDecoder {
         self.flushed = true;
     }
 
+    /// Frame mode: one frame of the envelope.
+    pub fn feed_frame(&mut self, f: Frame) {
+        self.look.push_back(frame_llr(f));
+        if self.look.len() <= LOOK {
+            return;
+        }
+        let ahead: f32 = self.look.iter().skip(1).sum();
+        let l = self.look.pop_front().unwrap_or(0.0);
+        let tp = par().toggle_pen;
+        let mut next = Vec::new();
+        for h in &self.hyps {
+            if h.run < (0.2 * h.dot).max(2.0) || h.score < -SPAWN_SPAN {
+                continue;
+            }
+            if h.on && l + ahead < 0.0 {
+                let mut n = *h;
+                n.on = false;
+                n.mark = Some(n.run);
+                n.run = 0.0;
+                n.score -= tp;
+                next.push(n);
+            } else if !h.on && l + ahead > 0.0 {
+                expand_on(h, &mut next);
+            }
+        }
+        let changed = !next.is_empty();
+        let mut hyps = std::mem::take(&mut self.hyps);
+        hyps.extend(next);
+        // All in the same state: the frame changes no score relative to another.
+        let uniform = !changed && hyps.iter().all(|h| h.on == hyps[0].on);
+        let mut finished = false;
+        for h in &mut hyps {
+            if !uniform {
+                h.score += if h.on { 0.5 * l } else { -0.5 * l };
+            }
+            h.run += 1.0;
+            if !h.on && h.run >= 7.0 * h.dot && (h.mark.is_some() || !h.code.is_empty() || !h.word.is_empty()) {
+                // long silence: the word is over
+                if let Some(m) = h.mark.take() {
+                    match classify_mark(h, m) {
+                        Some(sc) => h.score += sc,
+                        None => h.score = f32::NEG_INFINITY,
+                    }
+                }
+                if !h.code.is_empty() {
+                    let (c, p) = char_of(&h.code);
+                    h.score += p;
+                    h.push_char(c);
+                    h.code.clear();
+                }
+                if !h.word.is_empty() {
+                    h.end_word();
+                }
+                finished = true;
+            }
+        }
+        if uniform && !finished {
+            self.hyps = hyps;
+            return;
+        }
+        hyps.retain(|h| h.score.is_finite());
+        if hyps.is_empty() {
+            self.reset();
+            return;
+        }
+        if changed {
+            self.prune(hyps);
+        } else {
+            hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
+            let best = hyps[0].score;
+            for h in &mut hyps {
+                h.score -= best;
+            }
+            self.hyps = hyps;
+        }
+        let b = &self.hyps[0];
+        let idle = !b.on && b.run >= 7.0 * b.dot && b.mark.is_none() && b.code.is_empty() && b.word.is_empty();
+        if idle && !b.pending.is_empty() {
+            self.commit(true);
+        } else if changed {
+            self.commit(false);
+        }
+    }
+
     fn prune(&mut self, mut next: Vec<Hyp>) {
         next.sort_by(|a, b| b.score.total_cmp(&a.score));
         // Merge hypotheses that only differ slightly in speed.
-        let mut seen = HashSet::new();
+        let mut seen: Vec<u64> = Vec::with_capacity(BEAM);
+        let floor = next[0].score - SCORE_SPAN;
         next.retain(|h| {
-            let key = (h.code.clone(), h.mark.map(|m| (m / h.dot * 4.0) as i32), (h.dot.ln() * 25.0) as i32, h.pending.clone());
-            seen.insert(key)
+            if h.score < floor || seen.len() >= BEAM {
+                return false;
+            }
+            let k = h.key();
+            if seen.contains(&k) {
+                return false;
+            }
+            seen.push(k);
+            true
         });
-        next.truncate(BEAM);
         let best = next[0].score;
         for h in &mut next {
             h.score -= best;
@@ -278,9 +499,12 @@ impl BayesDecoder {
     /// Commit text the beam agrees on; with `all`, everything of the best
     /// hypothesis.
     fn commit(&mut self, all: bool) {
+        if self.hyps[0].pending.is_empty() {
+            return;
+        }
         let w: Vec<f32> = self.hyps.iter().map(|h| h.score.exp()).collect();
         let total: f32 = w.iter().sum();
-        let best = self.hyps[0].pending.clone();
+        let best = self.hyps[0].pending;
         let mut n = 0;
         let mut conf = Vec::new();
         for (i, _) in best.char_indices() {
@@ -298,7 +522,7 @@ impl BayesDecoder {
         let out = best[..n].to_string();
         for h in &mut self.hyps {
             if h.pending.starts_with(&out) {
-                h.pending.drain(..n);
+                h.pending.drain_front(n);
             } else {
                 h.score = f32::NEG_INFINITY; // disagrees with what was committed
             }
@@ -342,7 +566,7 @@ fn expand_mark(h: &Hyp, s: Seg, out: &mut Vec<Hyp>) {
 
     // Noise: the space simply continues.
     if h.mark.is_some() {
-        let mut n = h.clone();
+        let mut n = *h;
         n.space += s.len;
         n.score += fake;
         out.push(n);
@@ -350,11 +574,11 @@ fn expand_mark(h: &Hyp, s: Seg, out: &mut Vec<Hyp>) {
 
     let Some(prev) = h.mark else {
         // A blip in the silence between transmissions.
-        let mut n = h.clone();
+        let mut n = *h;
         n.score += fake;
         out.push(n);
         // Start of a word: nothing before this mark to classify.
-        let mut n = h.clone();
+        let mut n = *h;
         n.mark = Some(s.len);
         n.space = 0.0;
         n.score += real;
@@ -365,7 +589,7 @@ fn expand_mark(h: &Hyp, s: Seg, out: &mut Vec<Hyp>) {
 
     // Fade inside one element: the marks join.
     if gap < 0.6 * h.dot {
-        let mut n = h.clone();
+        let mut n = *h;
         n.mark = Some(prev + gap + s.len);
         n.space = 0.0;
         n.score += real - p.fade_pen + lognorm(gap, 0.15 * h.dot, 0.8);
@@ -373,27 +597,50 @@ fn expand_mark(h: &Hyp, s: Seg, out: &mut Vec<Hyp>) {
     }
 
     // A real gap after a real element: classify the previous mark first.
-    let mut base = h.clone();
+    let mut base = *h;
     let Some(ms) = classify_mark(&mut base, prev) else { return };
     base.score += ms + real;
     base.mark = Some(s.len);
     base.space = 0.0;
+    gap_branches(base, gap, out);
+}
+
+/// Frame mode: hypothesis `h` (key up) goes down.
+fn expand_on(h: &Hyp, out: &mut Vec<Hyp>) {
+    let gap = h.run;
+    let mut base = *h;
+    base.on = true;
+    base.run = 0.0;
+    base.score -= par().toggle_pen;
+    let Some(prev) = base.mark.take() else {
+        out.push(base); // start of a word
+        return;
+    };
+    let Some(ms) = classify_mark(&mut base, prev) else { return };
+    base.score += ms;
+    gap_branches(base, gap, out);
+}
+
+/// The readings of a real gap of `gap` frames after the element just
+/// classified into `base.code`.
+fn gap_branches(base: Hyp, gap: f32, out: &mut Vec<Hyp>) {
+    let p = par();
     let dot = base.dot;
 
     // Element gap: the character continues.
     if base.code.len() < 7 && is_prefix(&base.code) {
-        let mut n = base.clone();
+        let mut n = base;
         n.score += lognorm(gap, dot, par().sig_gap);
         n.dot += 0.05 * (gap - n.dot);
         out.push(n);
     }
     // Character gap and word gap: the character ends.
     let (c, cp) = char_of(&base.code);
-    let mut n = base.clone();
+    let mut n = base;
     n.code.clear();
     n.push_char(c);
     n.score += cp;
-    let mut w = n.clone();
+    let mut w = n;
     n.score += lognorm(gap, n.cgap * dot, par().sig_gap);
     n.cgap = (n.cgap + 0.15 * (gap / dot - n.cgap)).clamp(2.5, 5.0);
     out.push(n);
@@ -433,6 +680,38 @@ mod tests {
             key(&mut d, "CQ TEST SP5ABC SP5ABC TEST", dot);
             assert_eq!(d.text.trim(), "CQ TEST SP5ABC SP5ABC TEST", "dot {dot}");
         }
+    }
+
+    #[test]
+    fn frame_mode_decodes_noisy_keying() {
+        // deterministic pseudo-noise
+        let mut seed = 12345u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let dot = 15usize;
+        let mut keys = vec![false; 40];
+        for word in "CQ TEST SP5ABC".split(' ') {
+            for ch in word.chars() {
+                for e in morse::encode(ch).unwrap().chars() {
+                    keys.extend(std::iter::repeat_n(true, if e == '-' { 3 * dot } else { dot }));
+                    keys.extend(std::iter::repeat_n(false, dot));
+                }
+                keys.extend(std::iter::repeat_n(false, 2 * dot));
+            }
+            keys.extend(std::iter::repeat_n(false, 4 * dot));
+        }
+        keys.extend(std::iter::repeat_n(false, 200));
+        let mut d = BayesDecoder::new(400.0);
+        for k in keys {
+            // power: noise exponential (mean 1), carrier 8 dB above
+            let noise = -(rnd().max(1e-6)).ln() * 0.3;
+            let p = if k { 6.3 + noise } else { noise };
+            let x = 10.0 * p.log10();
+            d.feed_frame(Frame { x, n: 10.0 * 0.3f32.log10(), s: 8.0, len: 1.0 });
+        }
+        assert_eq!(d.text.trim(), "CQ TEST SP5ABC");
     }
 
     #[test]

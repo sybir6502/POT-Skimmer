@@ -374,6 +374,9 @@ impl Analyzer {
                 for s in ch.dec.segs.as_mut().map(std::mem::take).unwrap_or_default() {
                     b.feed(s);
                 }
+                for f in ch.dec.frames.as_mut().map(std::mem::take).unwrap_or_default() {
+                    b.feed_frame(f);
+                }
                 b.tick(ch.dec.space_run());
                 let (t, conf) = b.take_new_conf();
                 if !t.is_empty() {
@@ -525,7 +528,9 @@ impl Analyzer {
                         && let Ok(f) = t.parse::<f64>() {
                             d.trace = (self.bin_freq(i as f64) - f * 1e3).abs() < 60.0;
                         }
-                    if use_bayes() {
+                    if use_bayes() && crate::bayes::frame_mode() {
+                        d.frames = Some(Vec::new());
+                    } else if use_bayes() {
                         d.segs = Some(Vec::new());
                     }
                     d

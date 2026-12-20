@@ -59,6 +59,9 @@ pub struct CwDecoder {
     margin_acc: f32,
     /// Frames since the last raw transition.
     raw_run: f32,
+    /// When set, every frame's envelope and levels are appended here for
+    /// the frame-level Bayesian decoder.
+    pub frames: Option<Vec<crate::bayes::Frame>>,
 }
 
 const MAX_TEXT: usize = 4000;
@@ -118,6 +121,7 @@ impl CwDecoder {
             segs: None,
             margin_acc: 0.0,
             raw_run: 0.0,
+            frames: None,
         }
     }
 
@@ -216,6 +220,9 @@ impl CwDecoder {
         self.sig_db = self.pct_db.max(self.peak_db - 4.0);
         let s = self.sig_db.max(n);
         let range = s - n;
+        if let Some(fr) = self.frames.as_mut() {
+            fr.push(crate::bayes::Frame { x, n, s, len: len as f32 });
+        }
 
         // Threshold midway (in dB) between noise and signal; the resulting
         // duration bias is measured and removed in the timing logic.

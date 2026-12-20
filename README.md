@@ -349,17 +349,24 @@ give `--scp PATH` (`--scp none` turns it off).
 
 ### Bayesian decoder
 
-`--decoder bayes` replaces the timing logic of the classic decoder (the
-signal path stays the same) with a search over hypotheses: each keeps its
-own speed and reads every mark as a dot, a dash or noise and every gap as an
-element, character or word gap or a fade, scored by length, by how clearly
-the segment crossed the threshold and by how common the character is. Text
-is committed when nearly all of the probability agrees, and that share is
-each character's confidence: callsigns with an uncertain character do not
-count as readings. On a 2-hour contest recording compared with RBN it found
-as many stations as the classic decoder with fewer false calls (precision
-90% vs 87%); on the synthetic test it finds more weak stations
-(`skimmer bench --decoder bayes`). It is about as fast as the classic one.
+`--decoder bayes` replaces the slicer and timing logic of the classic
+decoder with a search over hypotheses (a Viterbi search with a beam). There
+is no threshold: for every frame of the envelope the decoder computes how
+likely the key is down (a carrier of the measured level, which may fade, in
+noise) or up, and each hypothesis decides frame by frame when the key
+changes. Each keeps its own speed and character spacing; marks are dots or
+dashes, gaps element, character or word gaps, scored by length and by how
+common the character is. Text is committed when nearly all of the
+probability agrees, and that share is each character's confidence:
+callsigns with an uncertain character do not count as readings.
+
+Compared with RBN on recordings from a contest it finds 4–6 % more stations
+than the classic decoder (30 min: 65% vs 60% of the stations heard by
+nearby RBN skimmers); the extra calls are mostly stations answering a CQ,
+which RBN does not spot. It needs about three times the CPU of the classic
+decoder (60 kHz of a busy band: 6 minutes in 68 s on a 2-core laptop).
+`SKIMMER_BAYES_FRAMES=0` uses the older variant that reads the classic
+slicer's marks and gaps instead of frames.
 
 ### Other sources
 
@@ -500,8 +507,8 @@ be switched from the list in the top-right corner.
      the threshold bias (difference between mean dot and mean gap);
    * interference rejection: short pulses, short gaps, carriers, isolated
      “E/I/T” between transmissions;
-   * with `--decoder bayes` the marks and gaps of the slicer go to a
-     hypothesis search instead (see “Bayesian decoder”).
+   * with `--decoder bayes` a hypothesis search reads the envelope frame by
+     frame instead (see “Bayesian decoder”).
 5. **Spots** — a call is reported after at least 2 occurrences in a CQ/DE/TEST
    context (or 3 without context). Variants differing by one character from a
    more frequent call are rejected. The same call is reported again after

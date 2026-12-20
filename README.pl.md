@@ -349,18 +349,24 @@ to usuwa większość błędnych odczytów. Umieść plik w
 
 ### Dekoder bayesowski
 
-`--decoder bayes` zastępuje logikę czasową klasycznego dekodera (tor sygnału
-zostaje ten sam) przeszukiwaniem hipotez: każda ma własną prędkość i czyta
-każdy znak klucza jako kropkę, kreskę albo zakłócenie, a każdą przerwę jako
-przerwę między elementami, znakami, słowami albo zanik; ocenia je długość,
-to, jak wyraźnie odcinek przekroczył próg, i częstość znaku. Tekst jest
-zatwierdzany, gdy zgadza się na niego prawie całe prawdopodobieństwo, a ten
-udział to pewność znaku: znaki wywoławcze z niepewną literą nie liczą się jako
-odczyt. Na 2-godzinnym nagraniu z zawodów w porównaniu z RBN znalazł tyle
-samo stacji co klasyczny, z mniejszą liczbą błędnych znaków (trafność 90%
-wobec 87%); w teście syntetycznym łapie więcej słabych stacji
-(`skimmer bench --decoder bayes`). Działa mniej więcej tak szybko jak
-klasyczny.
+`--decoder bayes` zastępuje próg i logikę czasową klasycznego dekodera
+przeszukiwaniem hipotez (Viterbi z wiązką). Nie ma progu: dla każdej ramki
+obwiedni dekoder liczy, jak prawdopodobne jest, że klucz jest wciśnięty
+(nośna o zmierzonym poziomie, z możliwym zanikiem, w szumie) albo puszczony,
+a każda hipoteza ramka po ramce decyduje, kiedy klucz zmienia stan. Każda ma
+własną prędkość i odstęp między znakami; znaki klucza to kropki albo kreski,
+przerwy — między elementami, znakami albo słowami; ocenia je długość
+i częstość znaku. Tekst jest zatwierdzany, gdy zgadza się na niego prawie
+całe prawdopodobieństwo, a ten udział to pewność znaku: znaki wywoławcze
+z niepewną literą nie liczą się jako odczyt.
+
+W porównaniu z RBN na nagraniach z zawodów znajduje o 4–6 % więcej stacji
+niż klasyczny (30 min: 65% wobec 60% stacji słyszanych przez pobliskie
+skimmery RBN); dodatkowe znaki to głównie stacje odpowiadające na CQ, których
+RBN nie zgłasza. Potrzebuje ok. 3× więcej procesora niż klasyczny (60 kHz
+ruchliwego pasma: 6 minut w 68 s na 2-rdzeniowym laptopie).
+`SKIMMER_BAYES_FRAMES=0` włącza starszy wariant, który czyta znaki i przerwy
+z progu klasycznego dekodera zamiast ramek.
 
 ### Inne źródła
 
@@ -448,8 +454,8 @@ for e in map(json.loads, open("dane/index.jsonl")):
      przesunięcia progu (różnica średniej kropki i przerwy);
    * odrzucanie zakłóceń: krótkie impulsy, krótkie przerwy, nośne,
      pojedyncze „E/I/T” w przerwach;
-   * z `--decoder bayes` znaki i przerwy z progu trafiają zamiast tego do
-     przeszukiwania hipotez (zob. „Dekoder bayesowski”).
+   * z `--decoder bayes` obwiednię ramka po ramce czyta zamiast tego
+     przeszukiwanie hipotez (zob. „Dekoder bayesowski”).
 5. **Spoty** — znak jest zgłaszany po co najmniej 2 wystąpieniach w kontekście
    CQ/DE/TEST (albo 3 bez kontekstu). Warianty różniące się jednym znakiem od
    częstszego znaku są odrzucane. Ten sam znak jest zgłaszany ponownie po
