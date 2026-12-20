@@ -177,6 +177,7 @@ pub enum M {
     ArgQth,
     ArgGrid,
     ArgRbnCompat,
+    ArgRbnId,
     ArgModel,
     RbnCompatGrid,
     ConfigError,
@@ -1098,6 +1099,15 @@ fn table(m: M) -> [&'static str; 7] {
             "Modelo del decodificador neuronal (archivo .cwnn de train/train_cw.py); sin él se usa el decodificador clásico",
             "Модель нейронного декодера (файл .cwnn з train/train_cw.py); без неї працює класичний декодер",
             "Model neuronskog dekodera (.cwnn datoteka iz train/train_cw.py); bez njega se koristi klasični dekoder",
+        ],
+        ArgRbnId => [
+            "How the telnet greeting names the program: own (POT-Skimmer-<version>), compat (CW Skimmer v.<version>, as --rbn-compat) or compat-named (CW Skimmer v.POT-Skimmer-<version>, for RBN Aggregator 7)",
+            "Jak powitanie telnet nazywa program: own (POT-Skimmer-<wersja>), compat (CW Skimmer v.<wersja>, jak --rbn-compat) albo compat-named (CW Skimmer v.POT-Skimmer-<wersja>, dla RBN Aggregator 7)",
+            "Come il saluto telnet nomina il programma: own (POT-Skimmer-<versione>), compat (CW Skimmer v.<versione>, come --rbn-compat) o compat-named (CW Skimmer v.POT-Skimmer-<versione>, per RBN Aggregator 7)",
+            "Wie die Telnet-Begrüßung das Programm nennt: own (POT-Skimmer-<Version>), compat (CW Skimmer v.<Version>, wie --rbn-compat) oder compat-named (CW Skimmer v.POT-Skimmer-<Version>, für RBN Aggregator 7)",
+            "Cómo nombra el saludo telnet al programa: own (POT-Skimmer-<versión>), compat (CW Skimmer v.<versión>, como --rbn-compat) o compat-named (CW Skimmer v.POT-Skimmer-<versión>, para RBN Aggregator 7)",
+            "Як вітання telnet називає програму: own (POT-Skimmer-<версія>), compat (CW Skimmer v.<версія>, як --rbn-compat) або compat-named (CW Skimmer v.POT-Skimmer-<версія>, для RBN Aggregator 7)",
+            "Kako telnet pozdrav imenuje program: own (POT-Skimmer-<verzija>), compat (CW Skimmer v.<verzija>, kao --rbn-compat) ili compat-named (CW Skimmer v.POT-Skimmer-<verzija>, za RBN Aggregator 7)",
         ],
         RbnCompatGrid => [
             "warning: --rbn-compat needs a 6-character --grid locator, the RBN Aggregator will reject \"{0}\"",

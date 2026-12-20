@@ -299,6 +299,16 @@ program przedstawia się wtedy nazwą innego programu, a Aggregator przekazuje
 tę nazwę do RBN. Numer wersji pozostaje własny. Zanim zaczniesz w ten sposób
 wysyłać spoty do RBN, zapytaj zespół RBN, czy je przyjmie.
 
+`--rbn-id` (albo `rbn_id = …` w pliku) wybiera nazwę w powitaniu:
+* `own` (domyślnie): `POT-Skimmer-<wersja> is operated by <imię>, <znak> in
+  <qth> (<lokator>)`;
+* `compat`: jak `--rbn-compat`, dla Aggregatora 6.7;
+* `compat-named`: `CW Skimmer v.POT-Skimmer-<wersja> is operated by …` —
+  nazwa programu zapisana w wersji, którą pokazuje Aggregator 7 (RBN
+  Aggregator 7, https://wx7v.net/aggregator7/). Nowy węzeł ustaw tam na
+  Upload „dry”: Aggregator zapisuje wtedy dziennik spotów, które by wysłał,
+  i nic nie trafia do RBN.
+
 Komendy są wzorowane na DXSpider i można je skracać (`SH/D`, `ACC/SPOTS`):
 
 | Komenda | Znaczenie |

@@ -299,6 +299,16 @@ the Aggregator passes that name on to the RBN. The version number stays this
 program's own. Before you send spots to the RBN this way, ask the RBN team
 whether they accept them.
 
+`--rbn-id` (or `rbn_id = …` in the file) chooses the name in the greeting:
+* `own` (default): `POT-Skimmer-<version> is operated by <name>, <call> in
+  <qth> (<grid>)`;
+* `compat`: as `--rbn-compat`, for Aggregator 6.7;
+* `compat-named`: `CW Skimmer v.POT-Skimmer-<version> is operated by …` — the
+  program's name written into the version, which Aggregator 7 shows (RBN
+  Aggregator 7, https://wx7v.net/aggregator7/). Set a new node's Upload to
+  “dry” there: the Aggregator then writes a log of the spots it would have
+  sent, and nothing goes to RBN.
+
 The commands follow DXSpider and can be abbreviated (`SH/D`, `ACC/SPOTS`):
 
 | Command | Meaning |

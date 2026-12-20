@@ -183,6 +183,9 @@ pub struct RunArgs {
     /// Telnet greeting in the format the RBN Aggregator recognises (starts with "CW Skimmer")
     #[arg(long)]
     pub rbn_compat: bool,
+    /// How the telnet greeting names the program: own (POT-Skimmer-<version>), compat (CW Skimmer v.<version>, as --rbn-compat) or compat-named (CW Skimmer v.POT-Skimmer-<version>)
+    #[arg(long, value_enum)]
+    pub rbn_id: Option<cluster::RbnId>,
     /// Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used
     #[arg(long, value_name = "PATH")]
     pub model: Option<PathBuf>,
@@ -224,7 +227,11 @@ impl RunArgs {
             name: self.op_name.clone(),
             qth: self.qth.clone(),
             grid: self.grid.clone(),
-            rbn_compat: self.rbn_compat,
+            rbn_id: match (self.rbn_id, self.rbn_compat) {
+                (Some(id), _) => id,
+                (None, true) => cluster::RbnId::Compat,
+                (None, false) => cluster::RbnId::Own,
+            },
         }
     }
 }
@@ -590,6 +597,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "qth" => M::ArgQth,
             "grid" => M::ArgGrid,
             "rbn_compat" => M::ArgRbnCompat,
+            "rbn_id" => M::ArgRbnId,
             "model" => M::ArgModel,
             "record" => M::ArgRecord,
             "scp" => M::ArgScp,

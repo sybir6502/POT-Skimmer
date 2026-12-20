@@ -172,8 +172,22 @@ pub struct Station {
     pub name: String,
     pub qth: String,
     pub grid: String,
-    /// Greeting in the format the RBN Aggregator recognises
-    pub rbn_compat: bool,
+    /// How the greeting names the program
+    pub rbn_id: RbnId,
+}
+
+/// The program's name in the telnet greeting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum RbnId {
+    /// "POT-Skimmer-<version> is operated by ..."
+    #[default]
+    Own,
+    /// "CW Skimmer v.<version> is operated by ...": the only form the RBN
+    /// Aggregator 6.7 registers.
+    Compat,
+    /// "CW Skimmer v.POT-Skimmer-<version> is operated by ...": the product
+    /// name written into the version, which Aggregator 7 shows.
+    CompatNamed,
 }
 
 struct Inner {
@@ -194,7 +208,7 @@ impl Cluster {
     /// Start listening on `port`. `node` is the node callsign (e.g. SP5XYZ).
     pub fn start(port: u16, station: &Station) -> io::Result<Cluster> {
         let listener = TcpListener::bind(("0.0.0.0", port))?;
-        if station.rbn_compat && !valid_grid(station.grid.trim()) {
+        if station.rbn_id != RbnId::Own && !valid_grid(station.grid.trim()) {
             eprintln!(
                 "{}",
                 crate::i18n::tf(crate::i18n::M::RbnCompatGrid, &[&station.grid.trim()])
@@ -248,29 +262,34 @@ impl Cluster {
         let grid = st.grid.trim().to_uppercase();
         let qth = st.qth.trim();
         let loc = match (qth.is_empty(), grid.is_empty()) {
-            (false, false) => format!("in {qth} ({grid})\r\n"),
-            (true, false) => format!("in {grid} ({grid})\r\n"),
-            (false, true) => format!("in {qth}\r\n"),
+            (false, false) => format!(" in {qth} ({grid})"),
+            (true, false) => format!(" in {grid} ({grid})"),
+            (false, true) => format!(" in {qth}"),
             (true, true) => String::new(),
         };
-        if st.rbn_compat {
+        if st.rbn_id != RbnId::Own {
             // The RBN Aggregator only accepts a second line that starts with a
             // known product name; with "CW Skimmer" it reads the version, the
             // callsign, the QTH and the locator from this single line:
             // "CW Skimmer v.<ver> is operated by <name>, <call> in <qth> (<grid>)"
             // (it cuts the name off before ", <call>", so the comma is required).
             // The version stays our own, so RBN can tell this program apart.
+            // With compat-named the version carries the product name
+            // (Aggregator 7 shows it).
             let qth = if qth.is_empty() { grid.as_str() } else { qth };
+            let ver = if st.rbn_id == RbnId::CompatNamed { format!("POT-Skimmer-{VERSION}") } else { VERSION.to_string() };
             return format!(
                 "Welcome to the {node} Telnet cluster port!\r\n\
-                 CW Skimmer v.{VERSION} is operated by {name}, {node} in {qth} ({grid})\r\n\
+                 CW Skimmer v.{ver} is operated by {name}, {node} in {qth} ({grid})\r\n\
                  Please enter your callsign:\r\n"
             );
         }
+        // "<software> <version> is operated by <name>, <call> in <qth> (<grid>)",
+        // the ID Aggregator 7 sends to RBN, with the name in the version.
         format!(
             "Welcome to the {node} Telnet cluster port!\r\n\
-             POT-Skimmer-{VERSION} is operated by {name}, {node}\r\n\
-             {loc}Please enter your callsign:\r\n"
+             POT-Skimmer-{VERSION} is operated by {name}, {node}{loc}\r\n\
+             Please enter your callsign:\r\n"
         )
     }
 
@@ -851,13 +870,28 @@ mod tests {
     }
 
     #[test]
+    fn own_and_named_greetings() {
+        let mut st = Station {
+            call: "sq5tk".into(),
+            name: "Tomek".into(),
+            qth: "Warszawa".into(),
+            grid: "ko02mf".into(),
+            rbn_id: RbnId::Own,
+        };
+        let line = |st: &Station| Cluster::start(0, st).unwrap().greeting().lines().nth(1).unwrap().to_string();
+        assert_eq!(line(&st), format!("POT-Skimmer-{VERSION} is operated by Tomek, SQ5TK in Warszawa (KO02MF)"));
+        st.rbn_id = RbnId::CompatNamed;
+        assert_eq!(line(&st), format!("CW Skimmer v.POT-Skimmer-{VERSION} is operated by Tomek, SQ5TK in Warszawa (KO02MF)"));
+    }
+
+    #[test]
     fn rbn_greeting() {
         let st = Station {
             call: "sq5tk".into(),
             name: "Tomek".into(),
             qth: "Warszawa".into(),
             grid: "ko02mf".into(),
-            rbn_compat: true,
+            rbn_id: RbnId::Compat,
         };
         let c = Cluster::start(0, &st).unwrap();
         let g = c.greeting();

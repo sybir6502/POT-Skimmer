@@ -11,6 +11,7 @@ grid = KO02MF
 # Greeting the RBN Aggregator recognises ("CW Skimmer v.<ver> is operated
 # by ..."); see README before enabling
 # rbn_compat = true
+# rbn_id = compat-named   # own | compat | compat-named (RBN Aggregator 7)
 
 # Language: en, pl, it, de, es, uk, hr
 # lang = pl
