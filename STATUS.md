@@ -237,20 +237,51 @@ Całe 2 h (673 stacje potwierdzone, 452 w pobliżu):
   najsłabszy znak) dobrze rozdziela odczyty (30 min, 7335 słów: próg 0,7
   zostawia 92,5% prawdziwych i 65% pomyłek), ale nie zmienia spotów: spoty
   z sieci i tak potwierdza klasyczny, a pozostałe pomyłki pochodzą
-  z klasycznego, który pewności nie ma. Mechanizm zostaje wyłączony
-  (`SKIMMER_CONF_MIN`, zapis `SKIMMER_CONF_LOG`); do użycia przez dekoder
-  bayesowski.
+  z klasycznego, który pewności nie ma. Domyślny próg 0,5
+  (`SKIMMER_CONF_MIN`, zapis `SKIMMER_CONF_LOG`) działa dla sieci i dla
+  dekodera bayesowskiego.
 * Porównanie z RBN tylko na stacjach wołających CQ (RBN to w 99,5% spoty
   CQ): stacja liczy się, gdy w tekście jej kanału stoi przy CQ/TEST. 30 min,
   przed poprawką fragmentów: klasyczny 91% / 55%, oba 89% / 59%; mediana 47
   pobliskich skimmerów RBN 99% / 58%, najlepszy (S53A) 92% / 76%.
 
+### Dekoder bayesowski (eksperymentalny, 2026-12-19)
+
+`src/bayes.rs`, włączany `--decoder bayes` (też `decoder = bayes` w pliku konfiguracyjnym i w `bench`). Przód wspólny
+z klasycznym (obwiednia, próg, korekta zniekształcenia długości): klasyczny
+oddaje surowe odcinki (długość i średnia odległość od progu w dB). Tył:
+wiązka 48 hipotez, każda z własną prędkością i długością przerwy między
+znakami; znak klucza = kropka / kreska / zakłócenie, przerwa = między
+elementami / znakami / słowami / zanik w elemencie; długości log-normalne,
+częstości znaków; tekst zatwierdzany przy zgodzie 98% prawdopodobieństwa,
+pewność znaku = udział zgodnych hipotez. Parametry strojone na `bench
+--seed 11`, sprawdzone na `--seed 7` (100 przebiegów).
+
+| | klasyczny | bayesowski |
+|---|---|---|
+| bench seed 7, zgłoszone / CER | 44,1% / 49,2% | 49,0% / 50,9% |
+| bench, 5–10 dB / ≥ 20 dB / wydłużone przerwy | 12,7 / 83,3 / 33,3% | 21,2 / 92,3 / 46,0% |
+| 6 min, trafność / pokrycie | 87% / 62% | 93% / 60% |
+| 30 min | 90% / 57% | 92% / 57% |
+| 2 h | 87% / 44% | 90% / 43% |
+
+Na paśmie zysk jest w trafności (próg pewności 0,5, `SKIMMER_CONF_MIN`),
+pokrycie bez zmian: obie wersje mają ten sam przód i tam giną stacje.
+Szybkość: 2 h w 831 s (0,12 czasu rzeczywistego).
+
+Sprawdzone i odrzucone (bez zysku na nagraniach):
+* głosowanie po literach z powtórzeń znaku (wyrównanie odczytów do
+  środkowego, większość na pozycji): pokrycie +0–1 stacji, trafność −2–3 pkt,
+  także przy ostrych warunkach (prawdziwa większość, tylko znaki z bazy);
+* premia za znak z MASTER.SCP wewnątrz dekodera bayesowskiego: przesuwa
+  wynik między pokryciem a trafnością (6 min: 87% / 65% przy sile 4), nie
+  poprawia obu; zostaje parametrem (`SKIMMER_BAYES`, pola 7–8), domyślnie 0.
+
 ## Zadania na przyszłość
 
-0. **Dekoder bayesowski** (jak w CW Skimmer): miękkie decyzje, model
-   długości elementów z tempem jako częścią hipotezy, prawdopodobieństwa
-   znaków, Viterbi; daje pewność odczytu klasycznej ścieżce. Jako opcja
-   `--decoder bayes`, porównanie w `bench` i na nagraniach z RBN.
+0. **Przód dekodera (pokrycie):** Viterbi na ramkach bez progu (prawdopodobieństwo
+   „klucz wciśnięty” dla każdej ramki, model długości jak w `bayes.rs`) dla
+   słabych sygnałów; odejmowanie silnych sąsiadów (jak w dekoderach FT8).
 1. **Douczenie sieci:** wolne tempo, dane bliższe prawdziwemu pasmu; plan
    w `train/DOUCZENIE.md`. (Błędne spoty z sieci: rozwiązane potwierdzaniem
    przez klasyczny dekoder, zob. wyżej.)

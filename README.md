@@ -347,6 +347,20 @@ a callsign that is not in it needs more readings before it is spotted, which
 removes most misreads. Put the file in `~/.config/skimmer/MASTER.SCP` or
 give `--scp PATH` (`--scp none` turns it off).
 
+### Bayesian decoder
+
+`--decoder bayes` replaces the timing logic of the classic decoder (the
+signal path stays the same) with a search over hypotheses: each keeps its
+own speed and reads every mark as a dot, a dash or noise and every gap as an
+element, character or word gap or a fade, scored by length, by how clearly
+the segment crossed the threshold and by how common the character is. Text
+is committed when nearly all of the probability agrees, and that share is
+each character's confidence: callsigns with an uncertain character do not
+count as readings. On a 2-hour contest recording compared with RBN it found
+as many stations as the classic decoder with fewer false calls (precision
+90% vs 87%); on the synthetic test it finds more weak stations
+(`skimmer bench --decoder bayes`). It is about as fast as the classic one.
+
 ### Other sources
 
 ```sh
@@ -485,7 +499,9 @@ be switched from the list in the top-right corner.
    * speed from 2-means clustering of element lengths, with correction of
      the threshold bias (difference between mean dot and mean gap);
    * interference rejection: short pulses, short gaps, carriers, isolated
-     “E/I/T” between transmissions.
+     “E/I/T” between transmissions;
+   * with `--decoder bayes` the marks and gaps of the slicer go to a
+     hypothesis search instead (see “Bayesian decoder”).
 5. **Spots** — a call is reported after at least 2 occurrences in a CQ/DE/TEST
    context (or 3 without context). Variants differing by one character from a
    more frequent call are rejected. The same call is reported again after
@@ -497,6 +513,10 @@ be switched from the list in the top-right corner.
   channel at that frequency (kHz).
 * `SKIMMER_SCREENSHOT=file.png:20 skimmer ...` — saves a screenshot of the
   window after 20 s and exits.
+* `SKIMMER_CHANNEL_LOG=file` — writes the text of every closed channel.
+* `SKIMMER_CONF_LOG=file` — writes every callsign read by the neural decoder
+  with its confidence; `SKIMMER_CONF_MIN=0.5` is the confidence (of the neural
+  or Bayesian decoder) below which a reading does not count.
 
 ## License
 

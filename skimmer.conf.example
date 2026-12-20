@@ -40,5 +40,8 @@ grid = KO02MF
 # cat = auto
 # cat-protocol = auto
 
+# Decoder back end: classic or bayes (fewer false calls)
+# decoder = classic
+
 # DX cluster telnet port (0 = off)
 # telnet-port = 7300

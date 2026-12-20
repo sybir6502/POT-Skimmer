@@ -347,6 +347,21 @@ którego nie ma w bazie, musi być odczytany więcej razy, zanim trafi do spotu;
 to usuwa większość błędnych odczytów. Umieść plik w
 `~/.config/skimmer/MASTER.SCP` albo podaj `--scp ŚCIEŻKA` (`--scp none` wyłącza).
 
+### Dekoder bayesowski
+
+`--decoder bayes` zastępuje logikę czasową klasycznego dekodera (tor sygnału
+zostaje ten sam) przeszukiwaniem hipotez: każda ma własną prędkość i czyta
+każdy znak klucza jako kropkę, kreskę albo zakłócenie, a każdą przerwę jako
+przerwę między elementami, znakami, słowami albo zanik; ocenia je długość,
+to, jak wyraźnie odcinek przekroczył próg, i częstość znaku. Tekst jest
+zatwierdzany, gdy zgadza się na niego prawie całe prawdopodobieństwo, a ten
+udział to pewność znaku: znaki wywoławcze z niepewną literą nie liczą się jako
+odczyt. Na 2-godzinnym nagraniu z zawodów w porównaniu z RBN znalazł tyle
+samo stacji co klasyczny, z mniejszą liczbą błędnych znaków (trafność 90%
+wobec 87%); w teście syntetycznym łapie więcej słabych stacji
+(`skimmer bench --decoder bayes`). Działa mniej więcej tak szybko jak
+klasyczny.
+
 ### Inne źródła
 
 ```sh
@@ -432,7 +447,9 @@ for e in map(json.loads, open("dane/index.jsonl")):
    * prędkość z klasteryzacji (2-means) długości elementów, z korektą
      przesunięcia progu (różnica średniej kropki i przerwy);
    * odrzucanie zakłóceń: krótkie impulsy, krótkie przerwy, nośne,
-     pojedyncze „E/I/T” w przerwach.
+     pojedyncze „E/I/T” w przerwach;
+   * z `--decoder bayes` znaki i przerwy z progu trafiają zamiast tego do
+     przeszukiwania hipotez (zob. „Dekoder bayesowski”).
 5. **Spoty** — znak jest zgłaszany po co najmniej 2 wystąpieniach w kontekście
    CQ/DE/TEST (albo 3 bez kontekstu). Warianty różniące się jednym znakiem od
    częstszego znaku są odrzucane. Ten sam znak jest zgłaszany ponownie po
@@ -496,6 +513,11 @@ listą w prawym górnym rogu.
   o danej częstotliwości (kHz).
 * `SKIMMER_SCREENSHOT=plik.png:20 skimmer ...` — po 20 s zapisuje zrzut okna
   i kończy działanie.
+* `SKIMMER_CHANNEL_LOG=plik` — zapisuje tekst każdego zamkniętego kanału.
+* `SKIMMER_CONF_LOG=plik` — zapisuje każdy znak wywoławczy odczytany przez
+  dekoder neuronowy z jego pewnością; `SKIMMER_CONF_MIN=0.5` to pewność
+  (dekodera neuronowego albo bayesowskiego), poniżej której odczyt się nie
+  liczy.
 
 ## Licencja
 

@@ -196,6 +196,7 @@ pub enum M {
     RecordMeta,
     RecordError,
     ArgScp,
+    ArgDecoder,
     ScpLoaded,
 }
 
@@ -1241,6 +1242,15 @@ fn table(m: M) -> [&'static str; 7] {
             "Base de indicativos (MASTER.SCP); por defecto ~/.config/skimmer/MASTER.SCP si existe, \"none\" = desactivada",
             "База позивних (MASTER.SCP); типово ~/.config/skimmer/MASTER.SCP, якщо є, \"none\" = вимкнено",
             "Baza pozivnih znakova (MASTER.SCP); zadano ~/.config/skimmer/MASTER.SCP ako postoji, \"none\" = isključeno",
+        ],
+        ArgDecoder => [
+            "Back end of the classic decoder: classic (thresholds) or bayes (hypothesis search, fewer false calls)",
+            "Tył klasycznego dekodera: classic (progi) albo bayes (przeszukiwanie hipotez, mniej błędnych znaków)",
+            "Parte finale del decodificatore classico: classic (soglie) o bayes (ricerca di ipotesi, meno nominativi errati)",
+            "Backend des klassischen Dekoders: classic (Schwellen) oder bayes (Hypothesensuche, weniger falsche Rufzeichen)",
+            "Etapa final del decodificador clásico: classic (umbrales) o bayes (búsqueda de hipótesis, menos indicativos erróneos)",
+            "Кінцева частина класичного декодера: classic (пороги) або bayes (пошук гіпотез, менше хибних позивних)",
+            "Završni dio klasičnog dekodera: classic (pragovi) ili bayes (pretraga hipoteza, manje pogrešnih pozivnih znakova)",
         ],
         ScpLoaded => [
             "Callsign database: {0} calls ({1})",

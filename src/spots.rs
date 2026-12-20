@@ -24,7 +24,7 @@ pub fn load_scp(path: &std::path::Path) -> std::io::Result<usize> {
 }
 
 /// Some(true/false) if a call database is loaded, None otherwise.
-fn scp_known(call: &str) -> Option<bool> {
+pub fn scp_known(call: &str) -> Option<bool> {
     let scp = SCP.get()?;
     let base = call.split('/').max_by_key(|p| p.len()).unwrap_or(call);
     Some(scp.contains(base))
@@ -281,7 +281,7 @@ impl CallTracker {
 /// Readings less certain than this do not count (neural decoder only).
 fn min_conf() -> f32 {
     static V: OnceLock<f32> = OnceLock::new();
-    *V.get_or_init(|| std::env::var("SKIMMER_CONF_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+    *V.get_or_init(|| std::env::var("SKIMMER_CONF_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5))
 }
 
 /// Words that a fast sender often runs into the callsign next to them.

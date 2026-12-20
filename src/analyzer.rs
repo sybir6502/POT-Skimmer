@@ -43,9 +43,24 @@ struct Channel {
     calls: CallTracker,
     /// Callsigns from the neural decoder's text.
     nn_calls: CallTracker,
+    /// Bayesian decoder (`--decoder bayes`); when present
+    /// its text replaces the classic one.
+    bayes: Option<crate::bayes::BayesDecoder>,
     /// Word in progress for `SKIMMER_CONF_LOG`: text, lowest confidence.
     log_word: (String, f32),
     idle: u64,
+}
+
+static BAYES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Use the Bayesian back end (`--decoder bayes`) for channels created from
+/// now on.
+pub fn set_bayes(on: bool) {
+    BAYES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn use_bayes() -> bool {
+    BAYES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Diagnostics: SKIMMER_CONF_LOG=path writes every callsign-like word of the
@@ -355,7 +370,16 @@ impl Analyzer {
             ch.dec.process(z, self.noise_lin[ch.bin]);
             let txt = ch.dec.take_new();
             let mut cands = Vec::new();
-            if !txt.is_empty() {
+            if let Some(b) = ch.bayes.as_mut() {
+                for s in ch.dec.segs.as_mut().map(std::mem::take).unwrap_or_default() {
+                    b.feed(s);
+                }
+                b.tick(ch.dec.space_run());
+                let (t, conf) = b.take_new_conf();
+                if !t.is_empty() {
+                    cands = ch.calls.feed_conf(&t, Some(&conf), self.frame, respot);
+                }
+            } else if !txt.is_empty() {
                 cands = ch.calls.feed(&txt, self.frame, respot);
                 for c in &cands {
                     // The network's tracker need not spot it again.
@@ -501,9 +525,13 @@ impl Analyzer {
                         && let Ok(f) = t.parse::<f64>() {
                             d.trace = (self.bin_freq(i as f64) - f * 1e3).abs() < 60.0;
                         }
+                    if use_bayes() {
+                        d.segs = Some(Vec::new());
+                    }
                     d
                 },
                 nn: self.neural.as_ref().map(|_| neural::Stream::new()),
+                bayes: use_bayes().then(|| crate::bayes::BayesDecoder::new(self.fr)),
                 calls: CallTracker::default(),
                 nn_calls: CallTracker::default(),
                 log_word: (String::new(), 1.0),
@@ -531,7 +559,11 @@ impl Analyzer {
             freq_hz: self.refined_freq(c.bin),
             wpm: c.dec.wpm(),
             snr_db: c.dec.snr_db(),
-            text: c.nn.as_ref().map_or(&c.dec.text, |s| &s.text).clone(),
+            text: match (&c.nn, &c.bayes) {
+                (Some(s), _) => s.text.clone(),
+                (None, Some(b)) => b.text.clone(),
+                _ => c.dec.text.clone(),
+            },
             call: c.calls.best_call().map(|s| s.to_string()),
             quiet_s: (self.frame.saturating_sub(c.dec.last_mark_frame)) as f32 / self.fr,
         }

@@ -1,4 +1,5 @@
 mod analyzer;
+mod bayes;
 mod bench;
 mod dataset;
 mod cluster;
@@ -65,6 +66,12 @@ enum Cmd {
     Bench(BenchArgs),
     /// Write training data for a neural decoder
     Dataset(DatasetArgs),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DecoderArg {
+    Classic,
+    Bayes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -185,11 +192,15 @@ pub struct RunArgs {
     /// Callsign database (MASTER.SCP); default ~/.config/skimmer/MASTER.SCP if present, "none" = off
     #[arg(long, value_name = "PATH")]
     pub scp: Option<PathBuf>,
+    /// Back end of the classic decoder: classic (thresholds) or bayes (hypothesis search, fewer false calls)
+    #[arg(long, value_enum, default_value_t = DecoderArg::Classic)]
+    pub decoder: DecoderArg,
 }
 
 impl RunArgs {
     /// Load the callsign database, if there is one.
     pub fn load_scp(&self) {
+        analyzer::set_bayes(self.decoder == DecoderArg::Bayes);
         let path = match &self.scp {
             Some(p) if p.as_os_str() == "none" => return,
             Some(p) => Some(p.clone()),
@@ -368,6 +379,9 @@ struct BenchArgs {
     /// Neural decoder model (.cwnn file from train/train_cw.py); without it the classic decoder is used
     #[arg(long, value_name = "PATH")]
     model: Option<PathBuf>,
+    /// Back end of the classic decoder: classic (thresholds) or bayes (hypothesis search, fewer false calls)
+    #[arg(long, value_enum, default_value_t = DecoderArg::Classic)]
+    decoder: DecoderArg,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -579,6 +593,7 @@ fn localize_run_args(cmd: clap::Command) -> clap::Command {
             "model" => M::ArgModel,
             "record" => M::ArgRecord,
             "scp" => M::ArgScp,
+            "decoder" => M::ArgDecoder,
             "lang" => M::ArgLang,
             "config" => M::ArgConfig,
             "no_config" => M::ArgNoConfig,
@@ -623,6 +638,7 @@ fn localized_command() -> clap::Command {
                     "audio" => M::BenchAudio,
                     "json" => M::BenchJson,
                     "model" => M::ArgModel,
+                    "decoder" => M::ArgDecoder,
                     "seed" => M::GenSeed,
                     "threads" => M::ArgThreads,
                     "lang" => M::ArgLang,
@@ -675,6 +691,7 @@ fn run(cli: Cli) -> Result<()> {
             siggen::generate(&mut out, &stations, g.rate, g.center * 1e3, g.seconds, g.noise, g.format, g.seed)
         }
         Some(Cmd::Bench(b)) => {
+            analyzer::set_bayes(b.decoder == DecoderArg::Bayes);
             let cfg = bench::BenchCfg {
                 runs: b.runs,
                 seconds: b.seconds,

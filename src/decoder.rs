@@ -51,6 +51,14 @@ pub struct CwDecoder {
     /// Print timing diagnostics to stderr.
     pub trace: bool,
     word_start: usize,
+    /// When set, every raw mark and space (before glitch merging) is
+    /// appended here for the Bayesian back end.
+    pub segs: Option<Vec<crate::bayes::Seg>>,
+    /// Sum over the current run of the envelope's distance from the
+    /// threshold (dB).
+    margin_acc: f32,
+    /// Frames since the last raw transition.
+    raw_run: f32,
 }
 
 const MAX_TEXT: usize = 4000;
@@ -107,6 +115,9 @@ impl CwDecoder {
             frame: 0,
             trace: false,
             word_start: 0,
+            segs: None,
+            margin_acc: 0.0,
+            raw_run: 0.0,
         }
     }
 
@@ -221,6 +232,15 @@ impl CwDecoder {
         };
 
         if new_on != self.on {
+            if let Some(segs) = self.segs.as_mut() {
+                // Lengths corrected for the slicing bias (marks come out
+                // longer and spaces shorter by about twice the bias).
+                let b = ((self.mark_dot - self.space_elem) / 2.0).clamp(-0.4 * self.dot, 0.6 * self.dot);
+                let len = if self.on { self.raw_run - b } else { self.raw_run + b };
+                segs.push(crate::bayes::Seg { on: self.on, len: len.max(0.5), margin: self.margin_acc / self.raw_run.max(1.0) });
+            }
+            self.margin_acc = 0.0;
+            self.raw_run = 0.0;
             if self.on {
                 // mark -> space: keep the mark pending until the gap proves real
                 self.pending_mark = Some(self.run);
@@ -242,6 +262,8 @@ impl CwDecoder {
             self.on = new_on;
         }
         self.run += 1.0;
+        self.raw_run += 1.0;
+        self.margin_acc += if squelch { -10.0 } else { (x - thr).clamp(-20.0, 20.0) };
         if !self.on {
             self.space_tick();
         } else if self.run > 8.0 * self.dot.max(self.min_dot()) && self.run > 0.5 * self.fr {
@@ -249,6 +271,11 @@ impl CwDecoder {
             self.code.clear();
             self.pending_mark = None;
         }
+    }
+
+    /// Length of the current space (bias-corrected), if the key is up.
+    pub fn space_run(&self) -> Option<f32> {
+        (!self.on).then(|| self.raw_run + self.bias())
     }
 
     fn glitch_space(&self) -> f32 {
