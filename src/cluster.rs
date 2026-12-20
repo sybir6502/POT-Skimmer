@@ -269,7 +269,7 @@ impl Cluster {
         }
         format!(
             "Welcome to the {node} Telnet cluster port!\r\n\
-             Linux CW Skimmer v.{VERSION} is operated by {name}, {node}\r\n\
+             POT-Skimmer-{VERSION} is operated by {name}, {node}\r\n\
              {loc}Please enter your callsign:\r\n"
         )
     }
@@ -530,7 +530,7 @@ impl Cluster {
                 return Reply::Text(self.with_filter(id, |f| f.describe()).unwrap_or_default());
             }
             if is(&obj, "version", 1) {
-                return Reply::Text(format!("skimmer {VERSION} built-in DX cluster node"));
+                return Reply::Text(format!("POT-Skimmer {VERSION} built-in DX cluster node"));
             }
         } else if is(&verb, "accept", 3) || is(&verb, "reject", 3) {
             if !is(&obj, "spots", 1) {

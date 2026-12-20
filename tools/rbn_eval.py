@@ -5,7 +5,7 @@ usage: rbn_eval.py --rbn rbn.txt --spots spots.txt --meta iq.cs16.meta \\
                    --band 7001.1-7054.9 [--near REGEX] [--list]
 
 rbn.txt     from tools/rbn_log.py (all bands)
-spots.txt   stdout of `skimmer decode` (cluster lines), live or from the
+spots.txt   stdout of `pot-skimmer decode` (cluster lines), live or from the
             recording played back with --source file
 meta        the recording's .meta file (start time); the end is taken from
             the size of the recording beside it

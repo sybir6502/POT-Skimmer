@@ -1,7 +1,7 @@
 //! Neural CW decoder: runs a network trained by `train/train_cw.py`.
 //!
 //! Input: per analysis frame the complex values of the three FFT bins around
-//! a station, divided by the noise amplitude (the same values `skimmer
+//! a station, divided by the noise amplitude (the same values `pot-skimmer
 //! dataset` writes). Output: characters, decoded with greedy CTC.
 //!
 //! The network (weights in a `.cwnn` file): preprocessing to 9 channels,

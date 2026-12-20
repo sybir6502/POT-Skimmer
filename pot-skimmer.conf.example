@@ -1,6 +1,6 @@
-# skimmer configuration file
-# Copy to ~/.config/skimmer/skimmer.conf and edit.
-# Keys are the long command-line options (see `skimmer --help`);
+# POT-Skimmer configuration file
+# Copy to ~/.config/pot-skimmer/pot-skimmer.conf and edit.
+# Keys are the long command-line options (see `pot-skimmer --help`);
 # options given on the command line override the values here.
 
 # Station (node callsign, telnet greeting; the RBN Aggregator needs grid)

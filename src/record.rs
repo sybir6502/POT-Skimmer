@@ -49,7 +49,7 @@ impl Recorder {
             std::fs::write(
                 &self.meta,
                 format!(
-                    "# skimmer recording\nformat = cs16\nrate = {}\ncenter_hz = {}\nstart_unix = {:.3}\n",
+                    "# pot-skimmer recording\nformat = cs16\nrate = {}\ncenter_hz = {}\nstart_unix = {:.3}\n",
                     self.rate, self.center_hz, start
                 ),
             )?;

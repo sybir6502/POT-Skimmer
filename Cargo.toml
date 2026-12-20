@@ -1,5 +1,5 @@
 [package]
-name = "skimmer"
+name = "pot-skimmer"
 version = "0.1.0"
 edition = "2024"
 description = "Multi-channel CW decoder (skimmer) for SDR receivers on Linux"

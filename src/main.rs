@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Parser)]
 #[command(
-    name = "skimmer",
+    name = "pot-skimmer",
     version,
     about = "Multi-channel CW decoder (skimmer) for SDR receivers",
     args_conflicts_with_subcommands = true
@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long, global = true, value_enum, ignore_case = true)]
     #[allow(dead_code)] // consumed in prepare_args, kept here for --help
     lang: Option<Lang>,
-    /// Configuration file (default ~/.config/skimmer/skimmer.conf)
+    /// Configuration file (default ~/.config/pot-skimmer/pot-skimmer.conf)
     #[arg(long, global = true, value_name = "PATH")]
     #[allow(dead_code)] // consumed in prepare_args, kept here for --help
     config: Option<PathBuf>,
@@ -189,7 +189,7 @@ pub struct RunArgs {
     /// Record the input samples to this file (cs16, with PATH.meta beside it) for playback with --source file
     #[arg(long, value_name = "PATH")]
     pub record: Option<PathBuf>,
-    /// Callsign database (MASTER.SCP); default ~/.config/skimmer/MASTER.SCP if present, "none" = off
+    /// Callsign database (MASTER.SCP); default ~/.config/pot-skimmer/MASTER.SCP if present, "none" = off
     #[arg(long, value_name = "PATH")]
     pub scp: Option<PathBuf>,
     /// Back end of the classic decoder: classic (thresholds) or bayes (hypothesis search, fewer false calls)
@@ -231,7 +231,7 @@ impl RunArgs {
 
 impl Default for RunArgs {
     fn default() -> Self {
-        Cli::parse_from(["skimmer"]).run
+        Cli::parse_from(["pot-skimmer"]).run
     }
 }
 

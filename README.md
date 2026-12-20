@@ -1,4 +1,4 @@
-# skimmer — multi-channel CW decoder for SDR (Linux)
+# POT-Skimmer — multi-channel CW decoder for SDR (Linux)
 
 [Polski](README.pl.md)
 
@@ -43,8 +43,8 @@ cargo build --release
 ### Windows
 
 The program also builds and runs on Windows 10/11 (x86_64), with the same
-command, or download `skimmer.exe` from the
-[Releases](https://github.com/sybir6502/skimmer/releases) page. To build a
+command, or download `pot-skimmer.exe` from the
+[Releases](https://github.com/sybir6502/pot-skimmer/releases) page. To build a
 binary that does not need the Visual C++ runtime installed:
 
 ```powershell
@@ -60,12 +60,12 @@ On Windows only IQ sources work:
 
 Transceiver audio (`--source audio`), CAT and the SDRplay RSP1 need Linux tools
 (`arecord`, `stty`, `miri_sdr`) and are not available. The test signal
-generator, `skimmer bench`, `skimmer dataset`, the DX cluster and the neural
+generator, `pot-skimmer bench`, `pot-skimmer dataset`, the DX cluster and the neural
 decoder work the same as on Linux. Quick test without a receiver:
 
 ```powershell
-skimmer gen --seconds 60 -o test.iq
-skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
+pot-skimmer gen --seconds 60 -o test.iq
+pot-skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
 ```
 
 ## Running
@@ -73,8 +73,8 @@ skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime 
 GUI with a HackRF on 40 m (default 7020 kHz ±25 kHz):
 
 ```sh
-target/release/skimmer
-target/release/skimmer --freq 14030 --span 100 --lna 24 --vga 30
+target/release/pot-skimmer
+target/release/pot-skimmer --freq 14030 --span 100 --lna 24 --vga 30
 ```
 
 The HackRF is tuned 250 kHz above the band centre (`--lo-offset`), so its DC
@@ -115,8 +115,8 @@ by any other device; to restore them, delete
 Running:
 
 ```sh
-target/release/skimmer --source rsp1 --freq 7020
-target/release/skimmer --source rsp1 --freq 14030 --rsp-gain 80
+target/release/pot-skimmer --source rsp1 --freq 7020
+target/release/pot-skimmer --source rsp1 --freq 14030 --rsp-gain 80
 ```
 
 `--rsp-gain` is the total gain in dB, 1–102 (default 60; there is no automatic
@@ -147,9 +147,9 @@ about 24 MHz and up, so how you reach the HF bands depends on the dongle:
   `--upconverter 125000`) or stay at 10 m and above.
 
 ```sh
-target/release/skimmer --source rtlsdr --freq 28030
-target/release/skimmer --source rtlsdr --freq 7020 --rtl-direct 2
-target/release/skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-gain 30
+target/release/pot-skimmer --source rtlsdr --freq 28030
+target/release/pot-skimmer --source rtlsdr --freq 7020 --rtl-direct 2
+target/release/pot-skimmer --source rtlsdr --freq 14030 --upconverter 125000 --rtl-gain 30
 ```
 
 `--rtl-gain` is the gain in dB (0–50, default 40, 0 = automatic). The dongle
@@ -164,9 +164,9 @@ a broadcast on the local networks; give its address with `--hl2-addr` if it
 is on another subnet.
 
 ```sh
-target/release/skimmer --source hl2 --freq 7020
-target/release/skimmer --source hl2 --freq 14030 --span 200 --hl2-gain 10
-target/release/skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
+target/release/pot-skimmer --source hl2 --freq 7020
+target/release/pot-skimmer --source hl2 --freq 14030 --span 200 --hl2-gain 10
+target/release/pot-skimmer --source hl2 --hl2-addr 192.168.1.21 --freq 3530
 ```
 
 * `--hl2-gain` is the LNA gain in dB (-12 to 48, default 20). Lower it if
@@ -189,7 +189,7 @@ over USB. Only the receiver's passband is decoded (about 2.4 kHz), but every
 CW signal in it is followed at the same time.
 
 ```sh
-target/release/skimmer --source audio
+target/release/pot-skimmer --source audio
 ```
 
 By default the first USB sound card is used (`--audio-device auto`) and the
@@ -215,8 +215,8 @@ If you changed the address, give it explicitly: `--cat-protocol 94`.
 Without CAT give the dial frequency and mode yourself:
 
 ```sh
-target/release/skimmer --source audio --cat none --freq 7012.0 --audio-mode usb
-target/release/skimmer --source audio --cat none --freq 14030.0 --audio-mode cwu --cw-pitch 600
+target/release/pot-skimmer --source audio --cat none --freq 7012.0 --audio-mode usb
+target/release/pot-skimmer --source audio --cat none --freq 14030.0 --audio-mode cwu --cw-pitch 600
 ```
 
 Radio settings: the widest receive filter (about 3 kHz, USB/LSB/DATA or CW),
@@ -236,15 +236,18 @@ amixer -c 1 cset name='Mic Capture Volume' 18
 
 ### Configuration file
 
-Settings you use every time can go into `~/.config/skimmer/skimmer.conf`
+Settings you use every time can go into `~/.config/pot-skimmer/pot-skimmer.conf`
 (or the file named by `--config PATH` / `$SKIMMER_CONFIG`), one
 `key = value` per line, with the long option names as keys. Options given
 on the command line override the file; `--no-config` ignores it. An
-annotated example is in [`skimmer.conf.example`](skimmer.conf.example):
+annotated example is in [`pot-skimmer.conf.example`](pot-skimmer.conf.example).
+The program used to be called `skimmer`: while the new file is missing,
+`~/.config/skimmer/skimmer.conf` (and the `MASTER.SCP` beside it) is still read.
+
 
 ```sh
-mkdir -p ~/.config/skimmer
-cp skimmer.conf.example ~/.config/skimmer/skimmer.conf
+mkdir -p ~/.config/pot-skimmer
+cp pot-skimmer.conf.example ~/.config/pot-skimmer/pot-skimmer.conf
 ```
 
 ```ini
@@ -261,7 +264,7 @@ source = audio
 Terminal mode (no window): spots on stdout, DX cluster node on port 7300:
 
 ```sh
-target/release/skimmer decode --freq 7020 --mycall SP5XYZ
+target/release/pot-skimmer decode --freq 7020 --mycall SP5XYZ
 ```
 
 ## Built-in DX cluster
@@ -283,7 +286,7 @@ can read it. The Aggregator also needs the station's 6-character locator from
 the greeting:
 
 ```sh
-target/release/skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02MF
+target/release/pot-skimmer --mycall SP5XYZ --op-name Jan --qth Warszawa --grid KO02MF
 ```
 
 The Aggregator (6.7) only registers a skimmer whose greeting starts with the
@@ -330,8 +333,8 @@ every change to the decoder (about 17x faster than real time at 192 kHz).
 Ctrl-C ends a live `decode` cleanly (the recording is completed).
 
 ```sh
-target/release/skimmer decode --source hl2 --freq 7028 --span 60 --record 40m.cs16
-target/release/skimmer decode --source file --file 40m.cs16 --freq 7028 --span 60 > spots.txt
+target/release/pot-skimmer decode --source hl2 --freq 7028 --span 60 --record 40m.cs16
+target/release/pot-skimmer decode --source file --file 40m.cs16 --freq 7028 --span 60 > spots.txt
 ```
 
 `tools/` holds scripts for comparing with the Reverse Beacon Network:
@@ -344,7 +347,7 @@ were missed (needs `SKIMMER_CHANNEL_LOG=chan.txt` when decoding).
 
 With a Super Check Partial file (`MASTER.SCP`, from supercheckpartial.com)
 a callsign that is not in it needs more readings before it is spotted, which
-removes most misreads. Put the file in `~/.config/skimmer/MASTER.SCP` or
+removes most misreads. Put the file in `~/.config/pot-skimmer/MASTER.SCP` or
 give `--scp PATH` (`--scp none` turns it off).
 
 ### Bayesian decoder
@@ -372,10 +375,10 @@ slicer's marks and gaps instead of frames.
 
 ```sh
 # IQ file (s8/u8/cs16/cf32), e.g. recorded with hackrf_transfer -r file.iq
-skimmer --source file --file file.iq --input-center 7200 --freq 7020 --realtime --loop
+pot-skimmer --source file --file file.iq --input-center 7200 --freq 7020 --realtime --loop
 
 # any program writing IQ to stdout, e.g. rtl_sdr (u8) — untested
-rtl_sdr -f 7200000 -s 2048000 - | skimmer decode --source stdin --format u8 \
+rtl_sdr -f 7200000 -s 2048000 - | pot-skimmer decode --source stdin --format u8 \
         --rate 2048000 --input-center 7200 --freq 7020
 ```
 
@@ -385,22 +388,22 @@ The built-in generator creates a recording with eight CW stations at various
 speeds (16–40 WPM) and SNRs (8–25 dB), including hand keying and fading (QSB):
 
 ```sh
-skimmer gen --seconds 60 -o test.iq
-skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
+pot-skimmer gen --seconds 60 -o test.iq
+pot-skimmer --source file --file test.iq --input-center 7200 --freq 7020 --realtime --loop
 ```
 
 ### Measuring decoding quality
 
-`skimmer bench` creates random stations with random callsigns, texts, speeds
+`pot-skimmer bench` creates random stations with random callsigns, texts, speeds
 (14–40 WPM) and SNRs (−3…25 dB in 50 Hz). Some of them have hand keying,
 fading (QSB) or stretched gaps between characters. They go through the same
 analyzer and decoder as live reception, and the decoded text is compared with
 what was really sent:
 
 ```sh
-skimmer bench                       # 20 runs × 12 stations × 60 s
-skimmer bench --audio               # transceiver audio (3 kHz)
-skimmer bench --json results.json   # per-station results
+pot-skimmer bench                       # 20 runs × 12 stations × 60 s
+pot-skimmer bench --audio               # transceiver audio (3 kHz)
+pot-skimmer bench --json results.json   # per-station results
 ```
 
 The report gives, by SNR and by condition, the share of stations that were
@@ -411,12 +414,12 @@ the decoder can be compared on identical signals.
 
 ### Training data for a neural decoder
 
-`skimmer dataset` writes examples for training a neural decoder. Each example
+`pot-skimmer dataset` writes examples for training a neural decoder. Each example
 is one transmission with known text, sometimes with other stations nearby,
 passed through the same FFT analyzer as live reception:
 
 ```sh
-skimmer dataset --out data --count 10000   # about 640 MB
+pot-skimmer dataset --out data --count 10000   # about 640 MB
 ```
 
 The directory holds `features.f16` (float16, 6 values per analysis frame: the
@@ -436,7 +439,9 @@ for e in map(json.loads, open("data/index.jsonl")):
 
 ### Neural decoder (experimental)
 
-`train/train_cw.py` trains a small convolutional network (CTC output) on this
+`train/train_cw.py` (in the experimental repository
+[sybir6502/skimmer](https://github.com/sybir6502/skimmer), where models are
+trained and tuned) trains a small convolutional network (CTC output) on this
 data and writes a `.cwnn` weight file. Training needs PyTorch, preferably with
 an NVIDIA GPU (on a CPU it is only good for checking the script):
 
@@ -462,11 +467,11 @@ while keeping nearly all of the classic decoder's precision (84% vs 87%).
 The network runs on all CPU cores; on a 2-core laptop a 60 kHz contest band
 takes about half of real time. Strong signals are scaled down to 18 dB above
 the noise before they reach the network, which was trained up to 20 dB.
-Compare both decoders on the same stations with `skimmer bench`:
+Compare both decoders on the same stations with `pot-skimmer bench`:
 
 ```sh
-skimmer --model model.cwnn
-skimmer bench --model model.cwnn
+pot-skimmer --model model.cwnn
+pot-skimmer bench --model model.cwnn
 ```
 
 The network decodes in steps of about 4 s, so text appears a few seconds later
@@ -478,9 +483,9 @@ Messages, the GUI and `--help` are in English by default. Choose another
 language anywhere on the command line (case-insensitive):
 
 ```sh
-skimmer lang=PL
-skimmer --lang de decode
-SKIMMER_LANG=it skimmer --help
+pot-skimmer lang=PL
+pot-skimmer --lang de decode
+SKIMMER_LANG=it pot-skimmer --help
 ```
 
 Available: `en`, `pl` (Polish), `it` (Italian), `de` (German), `es` (Spanish),
@@ -516,7 +521,7 @@ be switched from the list in the top-right corner.
 
 ## Diagnostics
 
-* `SKIMMER_TRACE=7040.0 skimmer decode ...` — prints element timings for the
+* `SKIMMER_TRACE=7040.0 pot-skimmer decode ...` — prints element timings for the
   channel at that frequency (kHz).
 * `SKIMMER_SCREENSHOT=file.png:20 skimmer ...` — saves a screenshot of the
   window after 20 s and exits.

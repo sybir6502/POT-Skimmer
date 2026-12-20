@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
-/// `$SKIMMER_CONFIG`, else `$XDG_CONFIG_HOME/skimmer/skimmer.conf`, else
-/// `~/.config/skimmer/skimmer.conf`.
+/// `$SKIMMER_CONFIG`, else `$XDG_CONFIG_HOME/pot-skimmer/pot-skimmer.conf`,
+/// else `~/.config/pot-skimmer/pot-skimmer.conf`; the file of the program's
+/// earlier name (`skimmer/skimmer.conf`) is used while the new one is missing.
 pub fn default_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SKIMMER_CONFIG") {
         return Some(PathBuf::from(p));
@@ -15,7 +16,9 @@ pub fn default_path() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("skimmer").join("skimmer.conf"))
+    let new = base.join("pot-skimmer").join("pot-skimmer.conf");
+    let old = base.join("skimmer").join("skimmer.conf");
+    Some(if !new.exists() && old.exists() { old } else { new })
 }
 
 /// Parse the file into (key, value) pairs. Keys use dashes (`op-name`);

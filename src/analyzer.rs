@@ -250,7 +250,7 @@ impl Analyzer {
     }
 
     /// Bins `b-1, b, b+1` divided by the noise amplitude of `b` (the neural
-    /// decoder's input, also written by `skimmer dataset`).
+    /// decoder's input, also written by `pot-skimmer dataset`).
     fn nn_input(&self, b: usize) -> [Complex32; 3] {
         self.nn_input_capped(b, f32::INFINITY)
     }

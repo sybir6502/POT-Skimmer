@@ -4,7 +4,7 @@
 usage: missed.py --rbn rbn.txt --spots spots.txt --channels chan.txt \\
                  --meta iq.cs16.meta --band 7001.1-7054.9
 
-chan.txt is written by `skimmer decode` with SKIMMER_CHANNEL_LOG=chan.txt
+chan.txt is written by `pot-skimmer decode` with SKIMMER_CHANNEL_LOG=chan.txt
 (one closed channel per line: end time, kHz, WPM, SNR, text).
 
 For every *near* RBN station (see rbn_eval.py) that we did not spot

@@ -58,7 +58,7 @@ pub fn run(args: RunArgs) -> anyhow::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "skimmer",
+        "pot-skimmer",
         options,
         Box::new(move |_cc| Ok(Box::new(App::new(args, spot_tx, cluster, cluster_err)))),
     )
