@@ -1,0 +1,47 @@
+# skimmer configuration file
+# Copy to ~/.config/skimmer/skimmer.conf and edit.
+# Keys are the long command-line options (see `skimmer --help`);
+# options given on the command line override the values here.
+
+# Station (node callsign, telnet greeting; the RBN Aggregator needs grid)
+mycall = SP5XYZ
+op-name = Jan
+qth = Warszawa
+grid = KO02MF
+# Greeting the RBN Aggregator recognises ("CW Skimmer v.<ver> is operated
+# by ..."); see README before enabling
+# rbn_compat = true
+
+# Language: en, pl, it, de, es, uk, hr
+# lang = pl
+
+# Receiver: hackrf, rsp1, rtlsdr, hl2, audio, file, stdin
+# source = hackrf
+# freq = 7020
+# span = 50
+
+# HackRF
+# lna = 24
+# vga = 30
+# amp = false
+
+# RTL-SDR
+# rtl-gain = 40
+# rtl-direct = 0
+# upconverter = 0
+
+# Hermes Lite 2
+# hl2-addr = auto
+# hl2-gain = 20
+# hl2-no-filters = false
+
+# Transceiver audio
+# audio-device = auto
+# cat = auto
+# cat-protocol = auto
+
+# Decoder back end: classic or bayes (fewer false calls)
+# decoder = classic
+
+# DX cluster telnet port (0 = off)
+# telnet-port = 7300

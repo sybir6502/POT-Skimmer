@@ -1,0 +1,442 @@
+//! Callsign extraction from decoded text and spot generation.
+
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// Known callsigns (Super Check Partial, MASTER.SCP). When loaded, a call
+/// that is not in it needs more readings before it is spotted.
+static SCP: OnceLock<HashSet<String>> = OnceLock::new();
+
+/// Load a MASTER.SCP file (one call per line; `#` and `!` lines skipped).
+/// Returns the number of calls. Only the first call in a process takes effect.
+pub fn load_scp(path: &std::path::Path) -> std::io::Result<usize> {
+    let text = std::fs::read_to_string(path)?;
+    let set: HashSet<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('!'))
+        .map(|l| l.to_ascii_uppercase())
+        .collect();
+    let n = set.len();
+    let _ = SCP.set(set);
+    Ok(n)
+}
+
+/// Some(true/false) if a call database is loaded, None otherwise.
+pub fn scp_known(call: &str) -> Option<bool> {
+    let scp = SCP.get()?;
+    let base = call.split('/').max_by_key(|p| p.len()).unwrap_or(call);
+    Some(scp.contains(base))
+}
+
+fn call_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^([A-Z]{1,2}|[0-9][A-Z]{1,2}|[A-Z][0-9])[0-9]{1,2}[A-Z]{1,4}$").unwrap()
+    })
+}
+
+/// Returns the normalized callsign if `tok` looks like an amateur callsign
+/// (optionally with /P, /M, /QRP, /digit or a prefix like SP/).
+pub fn as_callsign(tok: &str) -> Option<String> {
+    let tok = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '/');
+    if tok.len() < 3 || tok.len() > 12 {
+        return None;
+    }
+    let parts: Vec<&str> = tok.split('/').collect();
+    if parts.len() > 3 || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let base = parts.iter().max_by_key(|p| p.len())?;
+    if !call_re().is_match(base) {
+        return None;
+    }
+    // A contest report run into a callsign ("5NN3T") is not a callsign.
+    if base.starts_with("5NN") {
+        return None;
+    }
+    Some(tok.to_string())
+}
+
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub freq_hz: f64,
+    pub call: String,
+    pub snr_db: f32,
+    pub wpm: f32,
+    pub cq: bool,
+    pub unix_time: u64,
+}
+
+impl Spot {
+    pub fn utc_hhmm(&self) -> String {
+        let s = self.unix_time;
+        format!("{:02}{:02}", (s / 3600) % 24, (s / 60) % 60)
+    }
+
+    /// DX-cluster style line.
+    pub fn cluster_line(&self, spotter: &str) -> String {
+        let comment = format!(
+            "{:>2} dB  {:>2} WPM  {}",
+            self.snr_db.round() as i32,
+            self.wpm.round() as i32,
+            if self.cq { "CQ" } else { "DE" }
+        );
+        format!(
+            "DX de {:<10}{:>8.1}  {:<13}{:<31}{}Z",
+            format!("{spotter}:"),
+            self.freq_hz / 1000.0,
+            self.call,
+            comment,
+            self.utc_hhmm()
+        )
+    }
+}
+
+/// Per-channel callsign tracker.
+#[derive(Default)]
+pub struct CallTracker {
+    words: Vec<String>,
+    partial: String,
+    /// Lowest character confidence of `partial`.
+    partial_conf: f32,
+    seen: HashMap<String, (u32, bool)>, // count, seen in CQ/DE/TEST context
+    spotted: HashMap<String, u64>,      // call -> last spot frame
+}
+
+pub struct Candidate {
+    pub call: String,
+    pub cq: bool,
+}
+
+const CONTEXT_BEFORE: &[&str] = &["CQ", "DE", "TEST", "QRZ", "QRZ?"];
+const CONTEXT_AFTER: &[&str] = &["TEST", "CQ", "K", "UP"];
+/// Short words that follow a callsign in normal CW traffic and must not be
+/// glued onto it ("SP5A K" is not SP5AK).
+const NOT_SUFFIX: &[&str] = &[
+    "K", "KN", "SK", "AR", "BK", "R", "RR", "TU", "UR", "ES", "DE", "CQ", "UP", "QRZ", "QRL",
+    "QSL", "QRS", "QRQ", "PSE", "AGN", "TNX", "TKS", "GL", "GM", "GA", "GE", "GN", "FB", "OM",
+    "HW", "HR", "OP", "NAME", "QTH", "RST", "WX", "TEST", "NR", "EE", "E", "T", "I", "IS",
+    "SRI", "CFM", "ALL", "VY", "DR", "BT", "HI",
+];
+
+impl CallTracker {
+    /// Feed newly decoded text; returns callsigns that qualify for a spot.
+    pub fn feed(&mut self, text: &str, frame: u64, respot_frames: u64) -> Vec<Candidate> {
+        self.feed_conf(text, None, frame, respot_frames)
+    }
+
+    /// As `feed`, with the decoder's confidence of each character. A word
+    /// whose least certain character is below `min_conf()` still gives
+    /// context to its neighbours but does not count as a reading.
+    pub fn feed_conf(&mut self, text: &str, conf: Option<&[f32]>, frame: u64, respot_frames: u64) -> Vec<Candidate> {
+        let mut out = Vec::new();
+        for (i, ch) in text.chars().enumerate() {
+            if ch == ' ' {
+                if !self.partial.is_empty() {
+                    let w = std::mem::take(&mut self.partial);
+                    let sure = self.partial_conf >= min_conf();
+                    for piece in split_glued(&w) {
+                        self.word(piece, sure, frame, respot_frames, &mut out);
+                    }
+                }
+            } else {
+                let p = conf.and_then(|c| c.get(i)).copied().unwrap_or(1.0);
+                self.partial_conf = if self.partial.is_empty() { p } else { self.partial_conf.min(p) };
+                self.partial.push(ch);
+                if self.partial.len() > 20 {
+                    self.partial.clear();
+                }
+            }
+        }
+        out
+    }
+
+    fn word(&mut self, w: String, sure: bool, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
+        // A long gap between characters can split a callsign in two
+        // ("IZ2F ME"); glue a short letter group back onto the callsign before
+        // it if the result is a callsign, and take back the count of the part.
+        let mut w = w;
+        if (1..=3).contains(&w.len())
+            && w.bytes().all(|c| c.is_ascii_uppercase())
+            && !NOT_SUFFIX.contains(&w.as_str())
+            && let Some(prev) = self.words.last().and_then(|p| as_callsign(p))
+            && !prev.contains('/')
+            && let Some(merged) = as_callsign(&format!("{prev}{w}"))
+        {
+            if let Some(e) = self.seen.get_mut(&prev) {
+                e.0 = e.0.saturating_sub(1);
+                if e.0 == 0 {
+                    self.seen.remove(&prev);
+                }
+            }
+            self.words.pop();
+            w = merged;
+        }
+        // Context for the previous word: "<CALL> TEST", "<CALL> K"
+        if CONTEXT_AFTER.contains(&w.as_str())
+            && let Some(prev) = self.words.last().and_then(|p| as_callsign(p))
+                && let Some(e) = self.seen.get_mut(&prev) {
+                    e.1 = true;
+                    let cq = w == "TEST" || w == "CQ";
+                    self.check(prev, cq, frame, respot, out);
+                }
+        if let Some(call) = as_callsign(&w) {
+            let ctx = self
+                .words
+                .last()
+                .map(|p| CONTEXT_BEFORE.contains(&p.as_str()))
+                .unwrap_or(false);
+            let cq = self
+                .words
+                .iter()
+                .rev()
+                .take(4)
+                .any(|p| p == "CQ" || p == "TEST");
+            if sure {
+                let e = self.seen.entry(call.clone()).or_insert((0, false));
+                e.0 += 1;
+                e.1 |= ctx;
+                self.check(call, cq, frame, respot, out);
+            }
+        }
+        self.words.push(w);
+        if self.words.len() > 16 {
+            self.words.remove(0);
+        }
+    }
+
+    fn check(&mut self, call: String, cq: bool, frame: u64, respot: u64, out: &mut Vec<Candidate>) {
+        let (count, ctx) = self.seen[&call];
+        let ok = match scp_known(&call) {
+            // Unknown to the call database: most such reads are misreads.
+            Some(false) => (count >= 3 && ctx) || count >= 5,
+            _ => (count >= 2 && ctx) || count >= 3,
+        };
+        if !ok {
+            return;
+        }
+        if let Some(&last) = self.spotted.get(&call)
+            && frame.saturating_sub(last) < respot {
+                return;
+            }
+        if self.has_better_variant(&call, count) {
+            return;
+        }
+        self.spotted.insert(call.clone(), frame);
+        out.push(Candidate { call, cq });
+    }
+
+    /// True if another call on this channel makes `call` (read `count`
+    /// times) look like a misread of it:
+    /// * a one-character variant read at least as often (W1AV vs W1AW), a
+    ///   call with a fragment of the next word glued on (RC9ATEI next to
+    ///   RC9A) or missing its first or last characters (IK1P next to IK1PMR);
+    /// * for a call unknown to the call database, also a call read at least
+    ///   twice as often that starts or ends the same way (BG0T next to
+    ///   BG0DLA, T4LM next to RU4LM, Z3U next to Z32TO): a running station's
+    ///   call, cut short or misread in one place.
+    fn has_better_variant(&self, call: &str, count: u32) -> bool {
+        let unknown = scp_known(call) == Some(false);
+        self.seen.iter().any(|(c, (n, _))| {
+            c != call
+                && ((*n >= count && (near(c, call) || overlaps(c, call)))
+                    || (unknown && *n >= 2 * count.max(1) && same_ends(c, call)))
+        })
+    }
+
+    /// True if this channel's reading of `call` would not be spotted
+    /// because a better variant of it was read here.
+    pub fn shadowed(&self, call: &str) -> bool {
+        let count = self.seen.get(call).map_or(1, |e| e.0.max(1));
+        self.has_better_variant(call, count)
+    }
+
+    /// True if `call` was spotted less than `respot` frames ago.
+    pub fn recently_spotted(&self, call: &str, frame: u64, respot: u64) -> bool {
+        self.spotted.get(call).is_some_and(|&last| frame.saturating_sub(last) < respot)
+    }
+
+    /// Record a spot of `call` made elsewhere (by the other decoder).
+    pub fn mark_spotted(&mut self, call: &str, frame: u64) {
+        self.spotted.insert(call.to_string(), frame);
+    }
+
+    /// Undo a candidate that was not spotted after all, so that a later
+    /// reading can qualify again.
+    pub fn forget_spot(&mut self, call: &str) {
+        self.spotted.remove(call);
+    }
+
+    /// Most recently confirmed callsign on this channel.
+    pub fn best_call(&self) -> Option<&str> {
+        self.spotted
+            .iter()
+            .max_by_key(|(_, f)| **f)
+            .map(|(c, _)| c.as_str())
+    }
+}
+
+/// Readings less certain than this do not count (neural decoder only).
+fn min_conf() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("SKIMMER_CONF_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5))
+}
+
+/// Words that a fast sender often runs into the callsign next to them.
+const GLUE_WORDS: &[&str] = &["TEST", "QRZ", "5NN", "CQ", "DE", "TU"];
+
+/// Split a word that is not a callsign at the common words inside it, when
+/// that yields a callsign: "CQRZ9LR" -> CQ RZ9LR, "NQDEOH2CIP" -> NQ DE OH2CIP,
+/// "TESTIT9JYI" -> TEST IT9JYI. Other words are returned unchanged.
+pub fn split_glued(w: &str) -> Vec<String> {
+    if w.len() < 5 || as_callsign(w).is_some() {
+        return vec![w.to_string()];
+    }
+    for g in GLUE_WORDS {
+        let mut from = 0;
+        while let Some(p) = w[from..].find(g).map(|p| p + from) {
+            let (a, b) = (&w[..p], &w[p + g.len()..]);
+            let mut parts: Vec<String> = Vec::new();
+            if !a.is_empty() {
+                parts.extend(split_glued(a));
+            }
+            parts.push(g.to_string());
+            if !b.is_empty() {
+                parts.extend(split_glued(b));
+            }
+            if parts.iter().any(|x| as_callsign(x).is_some()) {
+                return parts;
+            }
+            from = p + 1;
+        }
+    }
+    vec![w.to_string()]
+}
+
+/// True if one call is contained in the other (a glued-on or cut-off part).
+/// The shorter one must still be a callsign of at least 3 characters.
+fn overlaps(a: &str, b: &str) -> bool {
+    let (s, l) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    s.len() >= 3 && s.len() < l.len() && l.contains(s)
+}
+
+/// True if two different callsigns share their first or last three
+/// characters, or (for a call of at most four) their first two.
+fn same_ends(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let pre = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let suf = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+    pre >= 3 || suf >= 3 || (pre >= 2 && a.len().min(b.len()) <= 4)
+}
+
+/// True if two callsigns differ by exactly one substituted, inserted or deleted character.
+fn near(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (s, l) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let mut i = 0;
+    while i < s.len() && s[i] == l[i] {
+        i += 1;
+    }
+    if i == s.len() {
+        return s.len() != l.len(); // identical, or one trailing extra char
+    }
+    if s.len() == l.len() {
+        s[i + 1..] == l[i + 1..]
+    } else {
+        s[i..] == l[i + 1..]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callsigns() {
+        for c in ["SP5ABC", "W1AW", "9A1A", "4X6TT", "3DA0RU", "E73A", "2E0ABC", "SP/DL1XYZ", "OK1RR/P"] {
+            assert!(as_callsign(c).is_some(), "{c}");
+        }
+        for c in ["5NN", "73", "TU", "CQ", "TEST", "599", "ABC", "1234"] {
+            assert!(as_callsign(c).is_none(), "{c}");
+        }
+    }
+
+    #[test]
+    fn spot_on_cq() {
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ CQ DE SP5ABC SP5ABC K ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "SP5ABC");
+        assert!(c[0].cq);
+        assert!(t.feed("CQ SP5ABC ", 10, 1000).is_empty());
+        // A one-off misdecode of the same call is not spotted.
+        assert!(t.feed("CQ SP5ABG SP5ABG SP5ABC ", 20, 1000).is_empty());
+    }
+
+    #[test]
+    fn split_call() {
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ CQ DE IZ2F ME IZ2F ME K ", 0, 1000);
+        let calls: Vec<_> = c.iter().map(|c| c.call.as_str()).collect();
+        assert_eq!(calls, ["IZ2FME"]);
+        // ordinary words after a call are not glued on
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ DE SP5A SP5A K ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "SP5A");
+    }
+
+    #[test]
+    fn glued_and_cut_calls() {
+        assert!(as_callsign("5NN3T").is_none());
+        // A fragment of TEST glued onto a known call is not spotted.
+        let mut t = CallTracker::default();
+        let c = t.feed("CQ TEST RC9A RC9A TEST RC9A TEST ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert!(t.feed("CQ RC9ATEI RC9ATEI RC9ATEI ", 10, 1000).is_empty());
+        // Nor is a call missing its last letters.
+        let mut t = CallTracker::default();
+        assert_eq!(t.feed("CQ DE IK1PMR IK1PMR IK1PMR K ", 0, 1000).len(), 1);
+        assert!(t.feed("DE IK1P IK1P K ", 10, 1000).is_empty());
+        assert!(overlaps("UA9CDC", "A9CDC"));
+        assert!(!overlaps("SP5A", "SP5A"));
+    }
+
+    #[test]
+    fn glued_words() {
+        assert_eq!(split_glued("CQRZ9LR"), ["CQ", "RZ9LR"]);
+        assert_eq!(split_glued("NQDEOH2CIP"), ["NQ", "DE", "OH2CIP"]);
+        assert_eq!(split_glued("TESTIT9JYI"), ["TEST", "IT9JYI"]);
+        assert_eq!(split_glued("YO4NFTEST"), ["YO4NF", "TEST"]);
+        // Callsigns and words without a callsign inside stay as they are.
+        assert_eq!(split_glued("DL1DE"), ["DL1DE"]);
+        assert_eq!(split_glued("TESTING"), ["TESTING"]);
+        let mut t = CallTracker::default();
+        let c = t.feed("CQRZ9LR TEST CQRZ9LR TEST ", 0, 1000);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].call, "RZ9LR");
+    }
+
+    #[test]
+    fn same_ends_calls() {
+        assert!(same_ends("BG0T", "BG0DLA"));
+        assert!(same_ends("T4LM", "RU4LM"));
+        assert!(same_ends("Z3U", "Z32TO"));
+        assert!(!same_ends("DL1ABC", "DL5XYZ"));
+        assert!(!same_ends("RK2M", "RC9A"));
+    }
+
+    #[test]
+    fn near_calls() {
+        assert!(near("W1AW", "W1AV"));
+        assert!(near("W1AW", "W1AWW"));
+        assert!(near("SP5ABC", "P5ABC"));
+        assert!(!near("W1AW", "W2AV"));
+        assert!(!near("W1AW", "W1AW"));
+    }
+}

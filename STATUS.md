@@ -1,0 +1,352 @@
+# Stan prac i zadania
+
+Plik do synchronizacji pracy między komputerami. Przed rozpoczęciem pracy
+przeczytaj go, a po zakończeniu zaktualizuj: co zrobione, co w toku, co dalej.
+
+Ostatnia aktualizacja: 2026-12-19
+
+## Gdzie co jest
+
+| Co | Gdzie |
+|---|---|
+| Kod programu | to repozytorium (`main`) |
+| Skrypt treningu | `train/train_cw.py` (aktualna wersja, z `--chunk-words`, `--join`, `--no-amp`, `--min-snr`, `--init`, `--dilations`) |
+| Dane treningowe | poza repo: `skimmer dataset --out dane --count 30000` (seed 1, ok. 1,8 GB) |
+| Modele `.cwnn` | poza repo (zob. niżej); do dołączenia do release, gdy będą gotowe |
+| Komputer treningowy | Windows 10, GTX 1070 8 GB, 16 GB RAM, venv w `D:\projekty\skimmer` (PyTorch 2.14.1+cu126) |
+
+## Zrobione
+
+### Dekoder neuronowy: przyczyna porażki i poprawka
+
+* Pierwszy trening (`train_cw.py` bez zmian, 30 epok) dał CER walidacyjny
+  0,73 i model nieużywalny. Więcej epok, większy model, niższy LR, mniejsze
+  batche ani samo filtrowanie po SNR nic nie zmieniały.
+* Wykluczone: dane (tekst zgadza się z kluczowaniem w 100% przykładów, cechy
+  z kluczowaniem bez przesunięcia), CTC na GPU (zgodne z CPU), BatchNorm.
+* **Przyczyna:** za długie przykłady (6–40 s, 20+ znaków). CTC utyka na
+  plateau, na którym zgaduje tylko częste słowa („CQ”, „TEST”, „5NN”). Na
+  sztucznym Morse'ie z jednym słowem na przykład ta sama sieć uczy się
+  bezbłędnie (CER 0,000), a z 2–4 słowami nie uczy się wcale; tak samo BiLSTM.
+* **Poprawka:** `--chunk-words 3` tnie przykłady na fragmenty 1–3 słów
+  (cięcie w środku przerwy między słowami, wyznaczonej z kluczowania).
+
+### Wyniki modeli (walidacja offline, pełne przykłady)
+
+Procent poprawnych znaków / całych komunikatów:
+
+| SNR | mały, 96 kan. (`model_chunk.cwnn`) | duży, 128 kan., 12 bloków (`model_chunk_big.cwnn`) |
+|---|---|---|
+| ≥ 15 dB | 97,6% / 71,1% | 96,4% / 57,9% |
+| 10–15 dB | 88,3% / 47,3% | 88,1% / 37,5% |
+| 5–10 dB | 56,3% / 2,7% | 59,6% / 3,6% |
+| < 5 dB | ~5–10% / 0% | ~4–18% / 0% |
+
+### `skimmer bench` (seed 7, 100 przebiegów)
+
+IQ, 1200 stacji. Spot = stacja zgłoszona z poprawnym znakiem; błędne spoty
+na 100 stacji:
+
+| | klasyczny | mały model | duży model |
+|---|---|---|---|
+| zgłoszone / CER (wszystkie) | 43,8% / 49,2% | 44,1% / 42,9% | 47,8% / 41,4% |
+| 10–15 dB, zgłoszone / CER | 63,9% / 27,9% | 67,3% / 15,3% | 71,7% / 13,1% |
+| 15–20 dB, zgłoszone / CER | 85,6% / 13,7% | 84,7% / 7,5% | 89,8% / 5,7% |
+| błędne spoty na 100 stacji | **0,2** | 6,9 | 5,1 |
+
+Audio (600 stacji): klasyczny 43,0% / 53,4%, 0,7 błędnych spotów; mały
+41,3% / 50,0%, 8,8; duży 44,7% / 48,8%, 5,0.
+
+W skimmerze duży model wypada lepiej niż mały (odwrotnie niż offline).
+
+**Problem:** sieć nie wstawia spacji w przerwie między powtórzeniami nadania
+(1,5–3,5 s w generatorze), np. `PSE K CQ` → `PSE KCQ`. Gdy nadanie kończy się
+znakiem, powstają błędne spoty typu `VE5MCQ`. W treningu każdy przykład był
+jednym nadaniem, więc długiej przerwy oznaczonej spacją sieć nie widziała.
+Poprawka: `--join` (pary nadań z 0,5–3 s szumu między nimi, etykieta ze spacją).
+
+### Hermes Lite 2 (`--source hl2`)
+
+* Moduł `src/hl2.rs`: wykrywanie rozgłoszeniem UDP, protokół 1, tylko odbiór
+  (MOX nigdy nie ustawiany, drive 0), wzmocnienie LNA, filtry N2ADR według pasma.
+* Sprawdzone z prawdziwym HL2 (gateware 73.2, 192.168.1.21) na 40 m: decode
+  i GUI czytają stacje. I/Q z radia jest lustrzane względem pozostałych źródeł,
+  dlatego jest sprzęgane (sprawdzone przestrojeniem o 3 kHz: stacje zostają
+  na swoich częstotliwościach).
+* Filtry N2ADR: bity OC zgodne z `Hermes_BandDict` z Quiska i stroną N2ADR.
+  Sprawdzone pomiarem (2026-12-19): na 7,1 MHz filtr 160 m tłumi o ok. 48 dB
+  wobec 0x44; na 14,05 MHz filtr 40 m tłumi o ok. 30 dB wobec 0x48; na 28 MHz
+  filtr 15 m obniża szum o 7 dB wobec 0x60. Działania HPF (bit 6) nie
+  udało się jednoznacznie pokazać (na 1 MHz szum -6 dB, najsilniejszy prążek
+  bez zmian, może to prążek wewnętrzny).
+* Częstotliwość próbkowania dobierana tak, żeby szerokość po decymacji
+  odpowiadała `--span` (25/50 kHz: 48/96 kHz, 60–100 kHz: 192 kHz,
+  200 kHz: 384 kHz); sprawdzone dla 25–200 kHz.
+* Niesprawdzone: Windows. Po Ctrl-C radio nie dostaje polecenia stop
+  (strumień leci dalej, następne uruchomienie go przejmuje).
+
+### Windows
+
+* Program kompiluje się i działa na Windows dla źródeł IQ (commit `0fbf3ab`);
+  sprawdzone: testy, `gen`, `decode` z pliku, GUI, `bench`, `--model`.
+* Paczka `skimmer-0.1.0-windows-x86_64.zip` (statyczny runtime C) zbudowana
+  lokalnie; **nie opublikowana** jako release.
+* README opisuje wersję Windows (commit `3718df0`).
+* Decyzja: audio z radia i CAT na Windows na razie nie robimy.
+
+### Douczenie z `--join`: `RC_model_join_big.cwnn`
+
+Duży model douczony 20 epok z `--chunk-words 3 --join` (start z
+`model_chunk_big`). SHA-256 pliku:
+`da55109ffb5e3cc6fe738d543146e7926dc0f303df1dcaecdabcdc0e55844ae8`.
+
+`skimmer bench --seed 7 --runs 100`, zgłoszone / CER / błędne spoty na 100 stacji:
+
+| | klasyczny | duży bez `--join` | **RC_model_join_big** |
+|---|---|---|---|
+| IQ, wszystkie | 43,8% / 49,2% / 0,2 | 47,8% / 41,4% / 5,1 | **47,9% / 40,9% / 3,3** |
+| IQ, 10–15 dB | 63,9% / 27,9% | 71,7% / 13,1% | **75,1% / 12,5%** |
+| IQ, 15–20 dB | 85,6% / 13,7% | 89,8% / 5,7% | **92,6% / 4,7%** |
+| audio, wszystkie | 43,0% / 53,4% / 0,7 | 44,7% / 48,8% / 5,0 | **45,3% / 48,3% / 3,3** |
+
+Słów sklejonych z `CQ` w odczytach IQ: 39 zamiast 295. Pozostałe błędne spoty
+to zwykłe błędy odczytu znaku (np. `K0D`, `C1ERR`), nadal ok. 15× więcej niż
+z klasycznego dekodera.
+
+## W toku
+
+* `RC_model_join_big.cwnn` do testu w terenie (Hermes Lite 2, porównanie z RBN).
+* Douczenie sieci (szerszy SNR, wolne tempo): plan w `train/DOUCZENIE.md`.
+
+## Modele: nazwy i obieg
+
+* Modele nie trafiają do repozytorium (`*.cwnn` i `*.checkpoint` są
+  w `.gitignore`). Wybrany, gotowy model dołączamy do release.
+* Obiecujące modele po treningu dostają prefiks `RC_` w nazwie pliku (np.
+  `RC_model_join_big.cwnn`). Pliki `RC_` przenosimy przez Google Drive na
+  stanowisko testowe.
+* Checkpointy (do wznawiania treningu) przenosimy poza GitHubem.
+
+## Test w terenie: Hermes Lite 2 i RBN
+
+Plan: modele `RC_` uruchomić w innej lokalizacji z Hermes Lite 2 i dobrą
+anteną, równolegle z klasycznym dekoderem, i porównać spoty z tym, co
+w tym samym czasie i paśmie pokazuje RBN (Reverse Beacon Network).
+
+* Źródło dla HL2 jest gotowe: `--source hl2` (zob. wyżej „Hermes Lite 2”).
+
+### Pierwsze porównanie z RBN (2026-12-19, 13:05–13:34 UTC)
+
+40 m (7001–7055 kHz), HL2 z N2ADR, klasyczny dekoder (bez modelu), 29 min;
+spoty RBN z telnetu (login SQ5TK). Skrypty i dane poza repo (scratchpad).
+
+* RBN: 2823 spotów CW w tym paśmie, 144 znaki; połowa (72) słyszana tylko
+  przez dalekie skimmery (USA, Azja). My: 19 spotów, 15 znaków.
+* Częstotliwości zgadzają się z RBN co do 0,1 kHz (kalibracja HL2 dobra),
+  prędkości też (np. 28/27, 16/16, 26/26 WPM).
+* **Poprawne znaki:** 8 stacji (SM4OTI, E71A, DH2UAI, DD7CW, RT85ZK, OK5NZ,
+  HG5C, IQ3AAY). **Błędne:** 7 z 15 naszych znaków: IK1SOW→`IK1SOE`,
+  DL1NCH→`DL1NTEH`, OH2CIP→`H2CIP`, 9A0V→`9A2T`, RQ6OG→`RQ6OM`,
+  DD7CW→`DD7CWDT`, `I5E`. W `bench` klasyczny dekoder ma 0,2 błędnych spotów
+  na 100 stacji; na prawdziwym paśmie jest dużo gorzej.
+* **Silne stacje bez spotu:** ok. 50 stacji słyszanych przez pobliskie
+  skimmery RBN (np. DK4AC 12 WPM, DL3YEE, EA4BB, F4HXJ), u nas kanał z
+  tekstem-śmieciami. U DK4AC kanał oszacował 49–60 WPM zamiast 12 WPM
+  (`DE DK SEATN SKHEAC`), obok silna stacja 170 Hz dalej. Do zbadania:
+  śledzenie prędkości (zawyżanie przy wolnych stacjach) i separacja sąsiednich
+  sygnałów.
+* **SNR:** dla poprawnych spotów nasz SNR = SNR pobliskich skimmerów RBN
+  + ok. 16 dB (odch. std. 7 dB, n=12). Różnica to głównie inna szerokość
+  odniesienia (my: 50 Hz).
+* Następny krok: to samo z modelem `RC_model_join_big.cwnn` (brak go na tym
+  komputerze) i dłuższy pomiar.
+* Do porównania z RBN: zapisywać spoty z obu dekoderów z czasem
+  (klaster DX skimmera, port 7300) i pobrać spoty RBN z tego samego okresu.
+
+### Ocena na nagraniu (2026-12-19, zawody na 40 m)
+
+Nagranie HL2 `--record` (192 kHz, 7001–7055 kHz) i log RBN w
+`~/skimmer-nagrania/2026-12-19_40m/` (poza repo; 2 h od 14:01 UTC).
+Fragment 29 min (`test30/`), klasyczny dekoder, `tools/rbn_eval.py`:
+
+| wersja | trafność | pokrycie | błędne znaki |
+|---|---|---|---|
+| start | 65% | 55% | 62 |
+| + odrzucanie doklejonych/uciętych wariantów (`overlaps`), bez `5NN…` | 73% | 55% | 42 |
+| + MASTER.SCP (znak spoza bazy: 3 odczyty z kontekstem albo 5) | 89% | 55% | 14 |
+| + rozdzielanie sklejonych słów (`CQRZ9LR` → `CQ RZ9LR`) | 88% | 57% | 16 |
+
+Trafność = znaki, które RBN widział (≥2 skimmery); pokrycie = stacje
+potwierdzone przez ≥2 pobliskie skimmery RBN, które zgłosiliśmy.
+Przeoczone (`tools/missed.py`): ok. 19 kanałów z tekstem-śmieciami (6 z
+prędkością zawyżoną o >30%), 12 z prawie dobrym znakiem.
+
+Śledzenie prędkości: długi znak przed zablokowaniem tempa jest kreską
+wolnej stacji, a nie zakłóceniem (`decoder.rs`, `commit_mark`). `bench`
+8–14 WPM: zgłoszone 28,6% → 36,1%, CER przy ≥ 20 dB 26,4% → 13,0%;
+14–40 WPM bez zmian. Na `test30`: 88% / 57% (82 ze 143).
+
+Całe 2 h (673 stacje potwierdzone, 452 w pobliżu):
+
+| wersja | znaków | nieznane RBN | trafność | pokrycie |
+|---|---|---|---|---|
+| przed zmianami (`398ee2d`) | 550 | 216 | 61% | 44% |
+| po zmianach (SCP, warianty, sklejone słowa, prędkość) | 376 | 66 | 82% | 44% |
+
+### Sieć na prawdziwym paśmie (`RC_model_join_big`, 2026-12-19)
+
+* **Silne sygnały:** sieć uczona do 20 dB, na paśmie stacje mają 25–60 dB
+  i sieć je psuła (`test6`: pokrycie 15% wobec 62% klasycznego; `bench`
+  25–45 dB: zgłoszone 9,2%, CER 59,6%). Poprawka: wejście sieci ściszane do
+  18 dB nad szumem (`NN_MAX_LEVEL_DB` w `analyzer.rs`): `bench` 25–45 dB
+  84,2% / CER 6,2%; `test6` 77% / 57%.
+* **Szybkość:** było 2,3× wolniej niż czas rzeczywisty (60 kHz, zawody,
+  i5-6300U). Teraz: tanh z aproksymacji Padé zamiast `f32::tanh` (40% czasu),
+  wersja AVX2 wybierana w czasie działania, pomijanie okien z samym szumem
+  (ok. 18%), pula wątków (wszystkie rdzenie, kolejność wyników zachowana,
+  najwyżej 2 okna w toku na kanał). Okno 4 s: 83 → 31 ms; `test6` (6 min):
+  828 → 170 s, czyli ok. 0,5 czasu rzeczywistego.
+* **Gubione znaki w środku znaku wywoławczego** (US1VM → U1VM, US1M): nie
+  przez granice okien (okno 4× dłuższe daje to samo) ani wagę kluczowania;
+  to błąd samej sieci. Opis w `train/DOUCZENIE.md`.
+* **Oba dekodery naraz** (z `--model`): spoty klasycznego jak dotąd, spot
+  z sieci tylko gdy klasyczny ma na tym kanale dokładnie to samo słowo.
+  `test6`:
+
+| | trafność | pokrycie |
+|---|---|---|
+| klasyczny | 87% | 62% |
+| sama sieć | 78% | 55% |
+| oba, potwierdzenie przez klasyczny | 84% | 68% |
+
+### Ucięte fragmenty znaków i pewność odczytu (2026-12-19)
+
+* Znak spoza MASTER.SCP jest odrzucany, gdy na tym kanale co najmniej 2×
+  częściej czytany znak ma ten sam początek lub koniec (BG0T obok BG0DLA,
+  T4LM obok RU4LM, Z3U obok Z32TO; `same_ends` w `spots.rs`). Spot z sieci
+  wymaga też, żeby klasyczny tracker nie wolał wariantu (YO4N przy YO4NF).
+
+| | trafność | pokrycie |
+|---|---|---|
+| 6 min, oba dekodery | 84% → 87% | 68% → 65% |
+| 30 min, klasyczny | 88% → 90% | 57% → 57% |
+| 30 min, oba dekodery | 85% → 90% | 62% → 59% |
+| 2 h, klasyczny | 82% → 87% (nieznane 66 → 45) | 44% → 44% |
+
+* Pewność odczytu z sieci (maks. prawdopodobieństwo znaku w CTC, słowo =
+  najsłabszy znak) dobrze rozdziela odczyty (30 min, 7335 słów: próg 0,7
+  zostawia 92,5% prawdziwych i 65% pomyłek), ale nie zmienia spotów: spoty
+  z sieci i tak potwierdza klasyczny, a pozostałe pomyłki pochodzą
+  z klasycznego, który pewności nie ma. Domyślny próg 0,5
+  (`SKIMMER_CONF_MIN`, zapis `SKIMMER_CONF_LOG`) działa dla sieci i dla
+  dekodera bayesowskiego.
+* Porównanie z RBN tylko na stacjach wołających CQ (RBN to w 99,5% spoty
+  CQ): stacja liczy się, gdy w tekście jej kanału stoi przy CQ/TEST. 30 min,
+  przed poprawką fragmentów: klasyczny 91% / 55%, oba 89% / 59%; mediana 47
+  pobliskich skimmerów RBN 99% / 58%, najlepszy (S53A) 92% / 76%.
+
+### Dekoder bayesowski (eksperymentalny, 2026-12-19)
+
+`src/bayes.rs`, włączany `--decoder bayes` (też `decoder = bayes` w pliku konfiguracyjnym i w `bench`). Przód wspólny
+z klasycznym (obwiednia, próg, korekta zniekształcenia długości): klasyczny
+oddaje surowe odcinki (długość i średnia odległość od progu w dB). Tył:
+wiązka 48 hipotez, każda z własną prędkością i długością przerwy między
+znakami; znak klucza = kropka / kreska / zakłócenie, przerwa = między
+elementami / znakami / słowami / zanik w elemencie; długości log-normalne,
+częstości znaków; tekst zatwierdzany przy zgodzie 98% prawdopodobieństwa,
+pewność znaku = udział zgodnych hipotez. Parametry strojone na `bench
+--seed 11`, sprawdzone na `--seed 7` (100 przebiegów).
+
+| | klasyczny | bayesowski |
+|---|---|---|
+| bench seed 7, zgłoszone / CER | 44,1% / 49,2% | 49,0% / 50,9% |
+| bench, 5–10 dB / ≥ 20 dB / wydłużone przerwy | 12,7 / 83,3 / 33,3% | 21,2 / 92,3 / 46,0% |
+| 6 min, trafność / pokrycie | 87% / 62% | 93% / 60% |
+| 30 min | 90% / 57% | 92% / 57% |
+| 2 h | 87% / 44% | 90% / 43% |
+
+Na paśmie zysk jest w trafności (próg pewności 0,5, `SKIMMER_CONF_MIN`),
+pokrycie bez zmian: obie wersje mają ten sam przód i tam giną stacje.
+Szybkość: 2 h w 831 s (0,12 czasu rzeczywistego).
+
+Sprawdzone i odrzucone (bez zysku na nagraniach):
+* głosowanie po literach z powtórzeń znaku (wyrównanie odczytów do
+  środkowego, większość na pozycji): pokrycie +0–1 stacji, trafność −2–3 pkt,
+  także przy ostrych warunkach (prawdziwa większość, tylko znaki z bazy);
+* premia za znak z MASTER.SCP wewnątrz dekodera bayesowskiego: przesuwa
+  wynik między pokryciem a trafnością (6 min: 87% / 65% przy sile 4), nie
+  poprawia obu; zostaje parametrem (`SKIMMER_BAYES`, pola 7–8), domyślnie 0.
+
+### Viterbi na ramkach (2026-12-20)
+
+Dekoder bayesowski czyta teraz obwiednię ramka po ramce zamiast odcinków
+z progu (`SKIMMER_BAYES_FRAMES=0` przywraca odcinki). Dla ramki: logarytm
+ilorazu wiarygodności „nośna w szumie” (rozkład Rice'a, mieszanina poziomów
+1 / 0,5 / 0,25 sygnału z wagami 0,85 / 0,12 / 0,03 na zaniki) do „sam szum”,
+obcięty do ±8 i podzielony przez długość uśredniania (ramki skorelowane),
+waga 3. Hipoteza zmienia stan klucza z wyprzedzeniem 3 ramek, kara 1 za
+zmianę; poniżej 4 dB sygnał/szum ramka liczy się jako przerwa. Hipotezy bez
+alokacji (krótkie bufory w miejscu Stringów): 6 min w 68 s zamiast 145 s,
+2 h w 35 min (0,29 czasu rzeczywistego).
+
+| | klasyczny | bayes (odcinki) | bayes (ramki) |
+|---|---|---|---|
+| bench seed 7, zgłoszone / CER | 44,1% / 49,2% | 49,0% / 50,9% | 48,5% / 47,7% |
+| 6 min, tylko CQ: trafność / pokrycie | 89% / 57% | 95% / 55% | 92% / 60% |
+| 30 min, wszystkie (nowa ocena) | 90% / 60% | 92% / 61% | 85% / 65% |
+| 30 min, tylko CQ | 94% / 59% | 94% / 59% | 91% / 64% |
+| 2 h, wszystkie (nowa ocena) | 87% / 48% | 90% / 47% | 88% / 51% |
+
+Niższa trafność to głównie prawdziwe stacje wołające (np. „HA4FY 5NN 28”),
+których RBN nie zgłasza; z 11 nieznanych znaków w 30 min tylko T7X (DM7X)
+był pomyłką. Ranking wśród 47 pobliskich skimmerów RBN (30 min, ta sama
+miara): 18. miejsce, mediana 60%, najlepsze OK2PMU 78% i S53A 76%.
+
+Ocena `rbn_eval.py` poprawiona: stacja zmieniająca częstotliwość pasuje do
+każdej swojej częstotliwości z RBN (wcześniej tylko do mediany).
+
+Brakujące stacje (30 min, 50 ze 143): 15 za słabych w naszym nagraniu
+(< 15 dB w 47 Hz; antena i QTH), ok. 7 przekłamanych przez RBN (HB9N zamiast
+HB9NE, G0DLA zamiast BG0DLA…), ok. 28 z sygnałem — część to wołający, których
+nie zgłaszamy bez kontekstu CQ.
+
+Sprawdzone i odrzucone: obniżenie progu squelch klasycznego dekodera (6 → 3
+dB) — więcej słabych odczytów, ale gorszy CER i mniej zgłoszonych; wyższy
+próg pewności dla ramek (0,7–0,95) — trafność rośnie wolniej, niż spada
+pokrycie.
+
+## Zadania na przyszłość
+
+0. **Przód dekodera (pokrycie):** odejmowanie silnych sąsiadów (jak
+   w dekoderach FT8); wołający zgłaszani jako CQ (wymóg RBN).
+1. **Douczenie sieci:** wolne tempo, dane bliższe prawdziwemu pasmu; plan
+   w `train/DOUCZENIE.md`. (Błędne spoty z sieci: rozwiązane potwierdzaniem
+   przez klasyczny dekoder, zob. wyżej.)
+2. **Wybór i publikacja modelu.** Najlepszy model dołączyć do release
+   i opisać w README, który plik `.cwnn` pobrać.
+3. **Release v0.1.0 na GitHub** z zipem dla Windows (wymaga `gh` albo ręcznie
+   przez stronę). Tag na commicie z poprawką dla Windows lub nowszym.
+4. **Słabe sygnały (< 5 dB).** Sieć prawie nic nie czyta. Pomysły: więcej
+   danych z niskim SNR (`skimmer dataset` z większym `--count`), trening
+   z naciskiem na 0–10 dB. Większy model sam nie pomógł.
+5. **Lżejszy model RC:** douczyć mały model (`model_chunk`, 96 kanałów)
+   z `--join` jako tańszą obliczeniowo wersję `RC_` (ok. 2× mniej CPU niż duży);
+   na GTX 1070 ok. 1 h. Odłożone na po teście w terenie.
+6. **Opóźnienie sieci:** dekodowanie krokami po ~4 s, tekst pojawia się
+   kilka sekund później niż z klasycznego dekodera.
+   Sprawdzić też na żywo z HL2, czy pula wątków nadąża (na pliku 0,5 czasu
+   rzeczywistego).
+7. **Windows:** sprawdzić `--source rtlsdr` i `--source hackrf` z prawdziwym
+   sprzętem. Audio z radia (WASAPI) i CAT (port COM) odłożone.
+8. **SDRplay RSP1:** nadal nie odbiera sygnałów na testowanym klonie (zob. README).
+
+## Uwagi praktyczne
+
+* GTX 1070 (Pascal): PyTorch tylko z indeksu `cu126` (nowsze buildy nie
+  obsługują sm_61): `pip install "torch==2.14.1+cu126" --index-url https://download.pytorch.org/whl/cu126`.
+  Trening z `--no-amp` (fp16 na tej karcie jest wolniejsze) i
+  `--batch-frames 600000` (500000 dla `--channels 128`); domyślne 1,5M nie
+  mieści się w 8 GB.
+* Czas na GTX 1070: mały model 60 epok z `--chunk-words` ok. 70 min, duży
+  ok. 100 min.
+* `skimmer bench` na Windows: 100 przebiegów (1200 stacji) to kilka minut.
